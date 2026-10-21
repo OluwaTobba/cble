@@ -97,6 +97,50 @@ must be closed by bumping the toolchain before any TLS deployment.
 - Phase 3 database invariant tests, race tests against real concurrency, and the `TestMigrationRoundTrip` schema comparison.
 - Process-level SIGTERM on Windows. The shutdown path is verified two ways: `docker stop` (exit 0) and the in-flight drain unit test (`TestServeDrainsInFlightRequest`).
 
+## Phase 3 (2026-10-21)
+
+### Commands and results
+
+| Check | Command | Exit | Result |
+|---|---|---|---|
+| Migrations on fresh volume | `docker compose down -v`; `docker compose run --rm migrate up` | 0 | applied 9 migrations (0001 to 0009); `ownership audit passed` |
+| Pure domain tests, race | `go test -race -count=1 ./internal/ledger/` | 0 | pass, including `TestConcurrentReadsAreRaceFree` (goroutines) |
+| Database tests | `scripts\test-db.ps1` (runs in `golang:1.26.9` on `ledger_default`) | 0 | 39 tests pass |
+| Migration round trip | `DBTEST_ROUNDTRIP=1 scripts\test-db.ps1` | 0 | `TestMigrationRoundTrip` passes: schema fingerprint identical after down to 0 and up |
+| Vet, format | `go vet ./...`; `scripts\fmt-check.ps1` | 0, 0 | |
+| Unit tests with race | `go test -race ./internal/ledger/ ./internal/config/ ./internal/observability/ ./internal/store/ ./internal/http/` | 0 | all ok |
+
+### Defects found and fixed during the Phase 3 run
+
+1. **Missing `StatementBegin`/`StatementEnd` around function bodies** (migrations 0005 to 0008). Goose split
+   the bodies on semicolons. Fixed; the goose documentation requires the markers.
+2. **Deferred trigger functions ran as `ledger_app` at COMMIT** and could not call `assert_balanced`
+   (`42501`). Fixed by making the two deferred trigger functions `SECURITY DEFINER` (migration 0006).
+3. **Duplicate-account check ran only inside `post_journal`**, so a bad request was stored as a rejection.
+   Moved to input validation in `submit_money_request` (migration 0008).
+4. A test expected a foreign-key error where the guard trigger correctly reports `LG011`. Corrected the test.
+
+Migrations 0005 to 0008 were edited after first application. The local volume was reset and the full
+migration set reapplied before the final runs. The reset is local only; nothing was shared.
+
+### Test coverage against the plan's Phase 3 list
+
+Each test named in the plan is implemented, except these, which are out of Phase 3 or renamed:
+
+| Plan name | Implemented as | Note |
+|---|---|---|
+| `TestFunctionSecurityAttributes` | `TestCatalogFunctionAttributes` | renamed in the plan |
+| `TestAppRoleCannotAlterOrCreate` | `TestAppRoleCannotEscalate` | covers the same statements |
+| `TestRecordIdempotencyRequiresMarker` | not implemented | `record_idempotency_outcome` was replaced by `submit_money_request` (revision 4, D21). Its guarantees are tested in Phase 4. |
+| `TestStatusTransitionParity` | not implemented | Phase 4 (plan) |
+
+### Limits of this evidence
+
+- The database tests share one development database. Immutability forbids cleanup, so rows accumulate across
+  runs. Each test uses fresh customers and accounts, so runs do not depend on each other.
+- The database tests have **not** yet run under `-race` with concurrent postings. That is Phase 4 work.
+- `TestOwnerAppendWithMarkerIsCharacterization` passes by design. It records the owner-level limit.
+
 ## Git
 
 - `git init -b main` ran (exit 0). **No commit yet:** the commit needs the git identity you approved as item 13 ("ask at Phase 2 start"). Commit is pending that identity.

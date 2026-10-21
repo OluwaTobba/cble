@@ -1,0 +1,19 @@
+# Runs the database tests (internal/store/dbtest) inside the Compose network, so they reach PostgreSQL as
+# "postgres" with the same roles the API uses. Requires: stack up and migrated (docker compose up -d postgres;
+# docker compose run --rm migrate up). Set DBTEST_ROUNDTRIP=1 to include the destructive round-trip test.
+$ErrorActionPreference = 'Stop'
+$envMap = @{}
+Get-Content .env | ForEach-Object { $k, $v = $_ -split '=', 2; if ($v) { $envMap[$k] = $v } }
+$app = "postgres://ledger_app:$($envMap.LEDGER_APP_PASSWORD)@postgres:5432/ledger?sslmode=disable"
+$mig = "postgres://ledger_migrator:$($envMap.LEDGER_MIGRATOR_PASSWORD)@postgres:5432/ledger?sslmode=disable"
+$su = "postgres://postgres:$($envMap.POSTGRES_SUPERUSER_PASSWORD)@postgres:5432/ledger?sslmode=disable"
+$root = (Get-Location).Path
+$roundtrip = if ($env:DBTEST_ROUNDTRIP) { $env:DBTEST_ROUNDTRIP } else { '' }
+docker run --rm --network ledger_default `
+    -v "${root}:/src" -v ledger-gomod:/go/pkg/mod -w /src `
+    -e "TEST_APP_DATABASE_URL=$app" `
+    -e "TEST_MIGRATOR_DATABASE_URL=$mig" `
+    -e "TEST_SUPERUSER_DATABASE_URL=$su" `
+    -e "DBTEST_ROUNDTRIP=$roundtrip" `
+    golang:1.26.9 go test -count=1 -v ./internal/store/dbtest/
+exit $LASTEXITCODE

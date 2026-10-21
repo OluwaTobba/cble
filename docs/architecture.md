@@ -405,6 +405,10 @@ computed as `numeric`; one currency equal to the header's; and at most one custo
 Behavior details:
 
 - **Why the balance check is deferred.** Entries are inserted row by row. An immediate check would see a partial transaction. The deferred check sees the final state once, at COMMIT.
+- **Trigger security.** The deferred checks run at COMMIT, after `post_journal` has returned, so they run as the
+  session user (`ledger_app` for the API). Both are `SECURITY DEFINER` so they can call `assert_balanced`, which
+  only `ledger_owner` may execute. Found by the Phase 3 test run: without this, every money-moving call failed
+  with `42501`.
 - **`SET CONSTRAINTS ALL IMMEDIATE`** moves the check to the end of each statement. It does not weaken it.
 - **Savepoints.** Business rejections are raised before any row is written, so no deferred event exists when a sub-block rolls back. A deferred failure cannot be caught by a savepoint, because it fires at the outer COMMIT.
 - **`submit_money_request` as one statement.** Called in autocommit, the whole function is one transaction. Its deferred checks run at its COMMIT, and a failure there leaves nothing stored.
@@ -473,6 +477,13 @@ Raised with custom SQLSTATE values, so Go maps them without matching message tex
 | `LG031` | Entry count outside 2 to `ENTRIES_MAX` | No | 422 `INVALID_POSTING` |
 | `LG032` | Entry amount outside `[1, AMOUNT_MAX]` | No | 422 `INVALID_AMOUNT` |
 | `LG033` | Malformed or invalid idempotency key | No | 400 `INVALID_IDEMPOTENCY_KEY` |
+| `LG018` | Invalid status transition (change_account_status) | No | 409 `INVALID_TRANSITION` |
+| `LG019` | Account balance not zero when closing | No | 409 `ACCOUNT_NOT_EMPTY` |
+
+Phase 3 note: `LG014` is raised in two places. Input checks in `submit_money_request` (unbalanced entries,
+duplicate account, unknown currency, unknown kind) happen before the key lookup, so they are **not** stored.
+Ledger-mapping failures inside `post_journal` (for example, a system entry on a non-clearing account) are
+stored as `REJECTED`. The API maps both to 422 `INVALID_POSTING`.
 
 `KEY_REUSED` is a returned status, not an exception, and is never stored.
 
@@ -702,7 +713,7 @@ Run as `ledger_app`, calling `submit_money_request` directly, bypassing HTTP and
 | Deposit into X's account, actor Y | Stored `REJECTED` `LG015` |
 | Transfer whose source is X's account, actor Y | Stored `REJECTED` `LG015` |
 | Reversal of a transaction touching only X's accounts, actor Y | Stored `REJECTED` `LG015` |
-| Any request with NULL actor | Stored `REJECTED` `LG015` |
+| Any request with NULL actor | Refused before storage with `LG015`. Nothing is written, because a key row needs a customer. |
 | Withdrawal from X's account, actor X | `COMPLETED` (control) |
 | Transfer from X to Y, actor X | `COMPLETED` (control: destination owner need not be the actor) |
 
