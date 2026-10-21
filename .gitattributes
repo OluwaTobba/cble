@@ -1,0 +1,5 @@
+# Shell scripts and make files must keep LF endings: they run inside Linux containers and under make.
+*.sh text eol=lf
+Makefile text eol=lf
+*.sql text eol=lf
+*.go text eol=lf

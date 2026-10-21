@@ -1,0 +1,15 @@
+# Secrets and local environment
+.env
+.env.*
+!.env.example
+
+# Build output and binaries
+bin/
+*.exe
+*.test
+*.out
+
+# Coverage and local data
+coverage*
+*.pprof
+pgdata/
