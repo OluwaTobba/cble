@@ -18,6 +18,7 @@ import (
 	"core-banking-ledger-engine/internal/config"
 	httpapi "core-banking-ledger-engine/internal/http"
 	"core-banking-ledger-engine/internal/observability"
+	"core-banking-ledger-engine/internal/service"
 	"core-banking-ledger-engine/internal/store"
 )
 
@@ -67,6 +68,7 @@ func run() error {
 		Logger:  logger,
 		Ping:    pool,
 		Timeout: cfg.RequestTimeout,
+		Service: service.New(pool),
 	})
 
 	logger.Info("api starting", "config", cfg.String(), "listen", ln.Addr().String())

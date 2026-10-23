@@ -1,4 +1,4 @@
-# Runs the database tests (internal/store/dbtest) inside the Compose network, so they reach PostgreSQL as
+﻿# Runs the database tests (internal/store/dbtest) and the HTTP and concurrency tests (tests/) inside the Compose network, so they reach PostgreSQL as
 # "postgres" with the same roles the API uses. Requires: stack up and migrated (docker compose up -d postgres;
 # docker compose run --rm migrate up). Set DBTEST_ROUNDTRIP=1 to include the destructive round-trip test.
 $ErrorActionPreference = 'Stop'
@@ -15,5 +15,6 @@ docker run --rm --network ledger_default `
     -e "TEST_MIGRATOR_DATABASE_URL=$mig" `
     -e "TEST_SUPERUSER_DATABASE_URL=$su" `
     -e "DBTEST_ROUNDTRIP=$roundtrip" `
-    golang:1.26.9 go test -count=1 -v ./internal/store/dbtest/
+    golang:1.26.9 go test -count=1 -v ./internal/store/dbtest/ ./tests/
 exit $LASTEXITCODE
+

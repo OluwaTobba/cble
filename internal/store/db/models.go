@@ -3,3 +3,99 @@
 //   sqlc v1.31.1
 
 package db
+
+import (
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgtype"
+)
+
+type LedgerAccount struct {
+	ID              uuid.UUID
+	CustomerID      uuid.UUID
+	AccountNumber   string
+	Currency        string
+	Status          string
+	LedgerAccountID uuid.UUID
+	BalanceMinor    int64
+	LastPostedAt    pgtype.Timestamptz
+	CreatedAt       time.Time
+	ClosedAt        pgtype.Timestamptz
+}
+
+type LedgerAuditEvent struct {
+	ID                   uuid.UUID
+	Seq                  pgtype.Int8
+	OccurredAt           time.Time
+	EventType            string
+	ActorCustomerID      pgtype.UUID
+	JournalTransactionID pgtype.UUID
+	AccountIds           []uuid.UUID
+	Currency             pgtype.Text
+	AmountMinor          pgtype.Int8
+	RequestID            pgtype.Text
+	Details              []byte
+}
+
+type LedgerCurrency struct {
+	Code          string
+	MinorExponent int16
+	IsEnabled     bool
+}
+
+type LedgerCustomer struct {
+	ID        uuid.UUID
+	FullName  string
+	Email     string
+	CreatedAt time.Time
+}
+
+type LedgerIdempotencyKey struct {
+	ID                   uuid.UUID
+	CustomerID           uuid.UUID
+	IdempotencyKey       string
+	Operation            string
+	RequestFingerprint   string
+	Outcome              string
+	JournalTransactionID pgtype.UUID
+	ErrorCode            pgtype.Text
+	CreatedAt            time.Time
+}
+
+type LedgerJournalEntry struct {
+	ID                   uuid.UUID
+	Seq                  pgtype.Int8
+	JournalTransactionID uuid.UUID
+	LedgerAccountID      uuid.UUID
+	AccountID            pgtype.UUID
+	Currency             string
+	Direction            string
+	AmountMinor          int64
+	BalanceAfterMinor    pgtype.Int8
+	PostedAt             time.Time
+}
+
+type LedgerJournalTransaction struct {
+	ID                    uuid.UUID
+	Reference             string
+	Kind                  string
+	Currency              string
+	Description           pgtype.Text
+	ReversalOfID          pgtype.UUID
+	ReversalReason        pgtype.Text
+	InitiatedByCustomerID pgtype.UUID
+	RequestID             pgtype.Text
+	PostedAt              time.Time
+}
+
+type LedgerLedgerAccount struct {
+	ID                   uuid.UUID
+	Code                 string
+	Type                 string
+	NormalBalance        string
+	Currency             string
+	CustomerOwned        bool
+	IsSettlementClearing bool
+	CreatedAt            time.Time
+}

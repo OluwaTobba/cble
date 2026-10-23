@@ -141,6 +141,60 @@ Each test named in the plan is implemented, except these, which are out of Phase
 - The database tests have **not** yet run under `-race` with concurrent postings. That is Phase 4 work.
 - `TestOwnerAppendWithMarkerIsCharacterization` passes by design. It records the owner-level limit.
 
+## Phase 4 (2026-10-22)
+
+### Commands and results
+
+| Check | Command | Exit | Result |
+|---|---|---|---|
+| sqlc generate | `sqlc generate` | 0 | `ledger.sql.go` generated; nullable arguments use `sqlc.narg` |
+| Build and vet | `go build ./...`; `go vet ./...` | 0, 0 | |
+| Database, HTTP, and concurrency tests | `scripts\test-db.ps1` | 0 | `internal/store/dbtest` ok; `tests/` ok |
+| Same suites under the race detector | `go test -race ./tests/ ./internal/store/dbtest/ ./internal/service/ ./internal/ledger/` in `golang:1.26.9` | 0 | all ok, no data races reported |
+| Money paths free of floats | `Select-String` for `float32`/`float64` outside tests and generated code | none found | |
+
+### Layout
+
+- `db/queries/ledger.sql`: sqlc queries. Money writes go only through `submit_money_request`,
+  `create_account`, and `change_account_status`.
+- `db/sqlc_schema.sql`: schema declaration for sqlc only (goose does not run it).
+- `internal/service`: ownership pre-checks, input validation that is not stored, one database call per
+  money-moving request, retries on `40P01` and `40001` with the same key, and error mapping.
+- `internal/http`: identity middleware (development header), bounded JSON decoding (unknown fields
+  refused, decimals refused, 64 KiB limit), replay responses rebuilt from immutable rows.
+- `tests/`: HTTP tests (`http_test.go`), direct-call and non-clearing tests (`direct_test.go`), and
+  concurrency tests (`concurrency_test.go`).
+
+### Behaviour decisions made in this phase
+
+- **Validation is not stored; business rejections are.** Key syntax, amount range, currency mismatch, self
+  transfer, unknown customer, and a missing key are refused before any database call, so a corrected request
+  can reuse the key. Frozen or closed accounts, insufficient funds, and balance-limit breaches are stored.
+- **Deposit and withdrawal responses** carry `balance_after_minor` for the requesting account. Replays rebuild
+  the response from the same immutable rows, so the body matches the original apart from `error.request_id`
+  (rule R1).
+- **Transient failure test is deterministic.** Another session holds the account's row lock, so the posting
+  blocks inside `post_journal`. The request context expires, the statement is cancelled, and nothing is stored.
+  After the lock is released, the same key posts once.
+- **Unknown or null actor** is refused before storage with `LG015`, because a key row needs a customer.
+  The design doc (§8.5) said these were stored; it has been corrected.
+
+### Defects found and fixed in this phase
+
+1. The sqlc schema declaration was missing, so sqlc could not resolve `ledger.*` names. Fixed with
+   `db/sqlc_schema.sql`.
+2. Nullable function arguments were generated as non-null types (empty strings and zero UUIDs). Fixed with
+   `sqlc.narg`, so absent values reach the database as NULL.
+3. Concurrency test helper checked only the test accounts' entries, so funding deposits (clearing leg, no
+   account) looked unbalanced. Fixed to check every entry of each affected transaction.
+4. A test built an idempotency key containing a space, which the syntax rule refuses. Corrected the test key.
+
+### Not covered in Phase 4
+
+- Phase 5 items: reversals of spent funds, statement pagination and snapshots, and reconciliation.
+- `TestReversalOverBalanceMaxRejected` is a Phase 5 test (the plan lists it there).
+- Race detector runs cover the Phase 4 suites. The API process itself has not been run under load.
+
 ## Git
 
 - `git init -b main` ran (exit 0). **No commit yet:** the commit needs the git identity you approved as item 13 ("ask at Phase 2 start"). Commit is pending that identity.

@@ -13,6 +13,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 
 	"core-banking-ledger-engine/internal/observability"
+	"core-banking-ledger-engine/internal/service"
 )
 
 // Pinger is satisfied by *pgxpool.Pool. An interface keeps readiness testable without a database.
@@ -25,6 +26,7 @@ type Deps struct {
 	Logger  *slog.Logger
 	Ping    Pinger
 	Timeout time.Duration
+	Service *service.Service
 }
 
 // NewHandler builds routes and middleware. Metrics use a private registry, so tests can run in parallel.
@@ -40,6 +42,17 @@ func NewHandler(d Deps) http.Handler {
 	mux.HandleFunc("GET /healthz", healthz)
 	mux.HandleFunc("GET /readyz", readyz(d.Ping, d.Logger))
 	mux.Handle("GET /metrics", promhttp.HandlerFor(reg, promhttp.HandlerOpts{}))
+	rt := routes{svc: d.Service, logger: d.Logger}
+	mux.HandleFunc("POST /api/v1/customers", rt.createCustomer)
+	mux.HandleFunc("GET /api/v1/customers/{customer_id}", withIdentity(rt.getCustomer))
+	mux.HandleFunc("POST /api/v1/accounts", withIdentity(rt.createAccount))
+	mux.HandleFunc("GET /api/v1/accounts/{account_id}", withIdentity(rt.getAccount))
+	mux.HandleFunc("GET /api/v1/accounts/{account_id}/balance", withIdentity(rt.getBalance))
+	mux.HandleFunc("PATCH /api/v1/accounts/{account_id}/status", withIdentity(rt.changeStatus))
+	mux.HandleFunc("POST /api/v1/accounts/{account_id}/deposits", withIdentity(rt.deposit))
+	mux.HandleFunc("POST /api/v1/accounts/{account_id}/withdrawals", withIdentity(rt.withdraw))
+	mux.HandleFunc("POST /api/v1/transfers", withIdentity(rt.transfer))
+	mux.HandleFunc("POST /api/v1/transactions/{transaction_id}/reversals", withIdentity(rt.reverse))
 	mux.HandleFunc("/", notFound)
 
 	patternOf := func(r *http.Request) string {
