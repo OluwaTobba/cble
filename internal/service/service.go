@@ -294,6 +294,10 @@ func (s *Service) Transfer(ctx context.Context, actor, source, destination uuid.
 
 // Reverse posts a compensating transaction for an original (architecture 11). The reason is required.
 func (s *Service) Reverse(ctx context.Context, actor, original uuid.UUID, key, reason, requestID string) (Outcome, error) {
+	// Ownership first: a caller who is not involved learns nothing about the original (architecture 8.2, 12.5).
+	if err := s.requireInvolved(ctx, actor, original); err != nil {
+		return Outcome{}, err
+	}
 	if err := s.precheckKeyAndAmount(key, ledger.AmountMin); err != nil {
 		return Outcome{}, err
 	}

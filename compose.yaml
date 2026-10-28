@@ -63,5 +63,28 @@ services:
       - no-new-privileges:true
     restart: unless-stopped
 
+  # On-demand consistency check. Not started by "docker compose up". Run with:
+  #   docker compose --profile tools run --rm reconcile
+  # Exit 0 clean, 2 discrepancies, 1 error. Connects as ledger_readonly and writes nothing.
+  reconcile:
+    build:
+      context: .
+      target: reconcile
+    image: ledger-reconcile:local
+    profiles: ["tools"]
+    environment:
+      APP_ENV: development
+      LOG_LEVEL: info
+      DATABASE_READONLY_URL: postgres://ledger_readonly:${LEDGER_READONLY_PASSWORD}@postgres:5432/ledger?sslmode=disable
+    depends_on:
+      postgres:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    restart: "no"
+
 volumes:
   ledger-pgdata:

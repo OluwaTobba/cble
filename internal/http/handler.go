@@ -53,6 +53,9 @@ func NewHandler(d Deps) http.Handler {
 	mux.HandleFunc("POST /api/v1/accounts/{account_id}/withdrawals", withIdentity(rt.withdraw))
 	mux.HandleFunc("POST /api/v1/transfers", withIdentity(rt.transfer))
 	mux.HandleFunc("POST /api/v1/transactions/{transaction_id}/reversals", withIdentity(rt.reverse))
+	mux.HandleFunc("GET /api/v1/accounts/{account_id}/statement", withIdentity(rt.statement))
+	mux.HandleFunc("GET /api/v1/accounts/{account_id}/transactions", withIdentity(rt.history))
+	mux.HandleFunc("GET /api/v1/transactions/{transaction_id}", withIdentity(rt.transactionDetail))
 	mux.HandleFunc("/", notFound)
 
 	patternOf := func(r *http.Request) string {

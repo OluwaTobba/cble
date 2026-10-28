@@ -195,6 +195,85 @@ Each test named in the plan is implemented, except these, which are out of Phase
 - `TestReversalOverBalanceMaxRejected` is a Phase 5 test (the plan lists it there).
 - Race detector runs cover the Phase 4 suites. The API process itself has not been run under load.
 
+## Phase 5 (2026-10-28)
+
+### Commands and results
+
+| Check | Command | Exit | Result |
+|---|---|---|---|
+| sqlc generate | `sqlc generate` | 0 | `statement.sql.go` generated; window bounds use nullable parameters |
+| Build and vet | `go build ./...`; `go vet ./...` | 0, 0 | |
+| Unit tests | `go test ./internal/service/ ./internal/config/ ./cmd/reconcile/` | 0 | cursor codec, date and limit rules, reconcile exit codes, reconcile config |
+| Database, HTTP, statement, and reconcile suites | `scripts\test-db.ps1` | 0 | `dbtest` ok (one skip: `TestMigrationRoundTrip`, gated by `DBTEST_ROUNDTRIP`); `tests/` ok; `internal/service` ok; `cmd/reconcile` ok |
+| Race detector, three runs | `go test -race -count=3 ./tests/ ./internal/service/ ./cmd/reconcile/` in `golang:1.26.9` | 0 | all ok, no `DATA RACE` reported |
+| Reconcile as shipped | `docker compose --profile tools run --rm reconcile` | 0 | clean ledger, run as `ledger_readonly` |
+
+### Layout
+
+- `db/queries/statement.sql`: window bounds (§12.3), page reads, involvement check, transaction reads. Reads only.
+- `internal/service/statement.go`: statements, history, transaction detail, and the cursor codec. Checks run in
+  the order of §12.6, and ownership is checked before any other input.
+- `internal/service/service.go`: reversals check involvement before key validation.
+- `internal/http/history.go`: routes for statement, transactions, and transaction detail.
+- `internal/reconcile/reconcile.go`: checks 1 to 7 of §6.5. Takes a `Querier`, so tests can run it in a transaction.
+- `cmd/reconcile`: exit codes 0, 2, and 1. One read-only, repeatable-read transaction per run.
+- `compose.yaml` and `Dockerfile`: `reconcile` service and target, under the `tools` profile so `up` does not start it.
+- `tests/`: `reversal_test.go`, `statement_test.go`, `access_test.go`, `reconcile_test.go`, and helpers.
+
+### Decisions for your review
+
+These go beyond or interpret the design text. Each needs your approval, or a change to architecture §12 and §6.5.
+
+1. **Cursor carries `as_of`.** §12.6 lists `{v, a, f, t, after, from, to}`. `as_of` is also carried so that
+   later pages can repeat the first request's time (§12.4). This is one added field.
+2. **Cursor `from` and `to`.** I read step 8 as: a `from` or `to` given on the request must equal the cursor's.
+   If the request omits it, the cursor's value is used. A request that supplies a date the cursor lacks is refused.
+3. **Transaction detail (§12.5 does not define leg detail).** An involved caller sees each leg's direction and
+   amount. For a leg on an account they own, it also shows the account ID and balance after. For other legs it shows
+   only `"counterparty": true`. Clearing legs show `"settlement_clearing": true`. The audit summary shows event type
+   and time, not the request ID.
+4. **Reversal ownership.** Involvement is checked before the key. A caller not involved gets `404` regardless of key syntax.
+5. **Chain check.** I implemented §6.5 item 3 literally. A changed `balance_after_minor` is reported at that entry
+   and again at the next entry, whose expected value is computed from the changed one.
+6. **Reconcile snapshot.** All checks run in one `READ ONLY`, `REPEATABLE READ` transaction, so they see one state.
+7. **Test name.** The plan's `TestReversalOverBalanceMaxRejected` is implemented as `TestReverseOverBalanceMaxRefused`,
+   the name in the Phase 5 list.
+
+### Limits of this evidence
+
+- **Boundary tests use real posting times.** The plan's example, an entry at `2026-03-10T23:59:59.999999Z`, cannot
+  be written without changing triggers for a test. The tests take each posting's real UTC date and check the
+  end-of-day and start-of-day rules on it. The exact-microsecond case is not tested end to end. Needs a decision:
+  accept this, or allow a test-only way to set `posted_at`.
+- **`TestRollbackAfterSequenceAllocation` does not observe the gap.** It proves the rolled-back posting left no
+  rows and the balances stayed consistent. It does not assert that `seq` skipped a value.
+- **Tamper tests never commit.** Each one runs inside an owner transaction that is rolled back. `DISABLE TRIGGER`
+  takes a table lock until rollback, so a concurrent suite that writes to the same table can wait briefly.
+- **Checksums are scoped.** The other packages write to the same database concurrently, so each checksum covers only
+  the rows its test created. `TestOriginalRowsUnchanged` covers the original transaction's header, entries, and audit
+  events.
+- **The clean-database reconcile test depends on the shared database.** It passes only while every committed
+  posting from every suite is consistent.
+- **The API process is not load-tested.** This matches Phase 4.
+
+### Defects found and fixed in this phase
+
+1. sqlc generated `time.Time` for the window bounds, which cannot hold infinity. Changed to nullable parameters
+   with `COALESCE` to `-infinity` and `infinity`.
+2. `Querier` lacked `QueryRow`, so the reconcile package did not build. Fixed.
+3. `go vet` flagged a tautological assertion in the exit-code test. Rewritten.
+4. The cursor-tamper test requested a swapped cursor on the other account's route, which is accepted by design.
+   The test now asserts the rejection on the original route and the acceptance on the other owned route.
+5. The chain-drift test expected `delta = -7`. The code reports `observed - expected`, which is `+7`. The test was corrected.
+6. Cursors containing `%` broke URL building in tests. Query values are now escaped.
+
+### Not covered in Phase 5
+
+- Page sizes at exactly 200 items are not tested. The 201 and 0 rejections are.
+- No concurrency test for statements against concurrent postings beyond the snapshot and in-flight tests.
+- Phase 6 items (metrics wiring, OpenAPI, CI workflow, security review, stress target) are not started.
+
 ## Git
 
-- `git init -b main` ran (exit 0). **No commit yet:** the commit needs the git identity you approved as item 13 ("ask at Phase 2 start"). Commit is pending that identity.
+- Phase 2 is `b28429e`, Phase 3 is `9d6a1c4`, and Phase 4 is `e3ad665`. All three are on `origin/main`.
+- Phase 5 is **not committed**. It needs an explicit instruction.

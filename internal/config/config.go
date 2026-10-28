@@ -118,6 +118,43 @@ func LoadMigrate(lookup Lookup) (Config, error) {
 	return c, nil
 }
 
+// ReconcileConfig holds what cmd/reconcile needs. The reconcile command connects only as ledger_readonly.
+type ReconcileConfig struct {
+	Env         string
+	LogLevel    string
+	ReadonlyURL string // ledger_readonly, used by cmd/reconcile only
+}
+
+// LoadReconcile reads the variables cmd/reconcile needs. The role is enforced by the database, not by this package.
+func LoadReconcile(lookup Lookup) (ReconcileConfig, error) {
+	get := func(key string) string {
+		v, _ := lookup(key)
+		return strings.TrimSpace(v)
+	}
+	c := ReconcileConfig{
+		Env:         get("APP_ENV"),
+		LogLevel:    get("LOG_LEVEL"),
+		ReadonlyURL: get("DATABASE_READONLY_URL"),
+	}
+	if c.LogLevel == "" {
+		c.LogLevel = "info"
+	}
+	var errs []error
+	if c.Env == "" {
+		errs = append(errs, errors.New("APP_ENV is required"))
+	}
+	if c.ReadonlyURL == "" {
+		errs = append(errs, errors.New("DATABASE_READONLY_URL is required"))
+	} else {
+		errs = append(errs, validateDSN("DATABASE_READONLY_URL", c.ReadonlyURL, c.Env)...)
+	}
+	errs = append(errs, Config{Env: c.Env, LogLevel: c.LogLevel}.validateCommon()...)
+	if len(errs) > 0 {
+		return ReconcileConfig{}, errors.Join(errs...)
+	}
+	return c, nil
+}
+
 func (c Config) validateCommon() []error {
 	var errs []error
 	switch c.Env {
