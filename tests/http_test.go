@@ -103,6 +103,11 @@ func TestTransientFailureStoresNothing(t *testing.T) {
 	if err == nil {
 		t.Fatal("withdrawal should not complete while the account is locked")
 	}
+	// The client has given up, but pgx delivers the cancel request to the server asynchronously. Releasing the lock
+	// at once races it: a statement still waiting would take the lock and commit after the client left. That is the
+	// case the design answers with 503 and a retry under the same key. This test is about a statement that was
+	// cancelled, so it waits until the server has dropped the waiter, by cancel or by lock_timeout (3 s).
+	waitForNoLockWaiters(t, owner)
 	if _, err := owner.Exec(ctx, "ROLLBACK"); err != nil {
 		t.Fatalf("rollback owner lock: %v", err)
 	}

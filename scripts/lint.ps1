@@ -1,0 +1,6 @@
+# Equivalent of: make lint. staticcheck, then govulncheck. Stops at the first failure.
+$ErrorActionPreference = 'Stop'
+staticcheck ./...
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+govulncheck ./...
+exit $LASTEXITCODE

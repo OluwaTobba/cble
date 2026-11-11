@@ -1,0 +1,9 @@
+# OpenAPI lint configuration. CI runs: npx --yes @redocly/cli@2.71.1 lint api/openapi.yaml
+extends:
+  - recommended
+rules:
+  # No licence has been chosen for this educational project.
+  info-license: off
+  # The server URL is the local development stack.
+  no-server-example.com: off
+  no-http-verbs-in-paths: error

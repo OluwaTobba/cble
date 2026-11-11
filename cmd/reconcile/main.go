@@ -45,7 +45,7 @@ func run(lookup config.Lookup, args []string, stdout, stderr io.Writer) int {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
 
-	pool, err := store.NewPool(ctx, cfg.ReadonlyURL, 2, store.SessionOptions{})
+	pool, err := store.NewPool(ctx, cfg.ReadonlyURL, 2, store.ReportingSession())
 	if err != nil {
 		logger.Error("connect failed")
 		return exitError

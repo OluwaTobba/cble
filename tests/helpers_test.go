@@ -18,6 +18,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"sync"
 	"testing"
 	"time"
 
@@ -27,6 +28,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	httpapi "core-banking-ledger-engine/internal/http"
+	"core-banking-ledger-engine/internal/observability"
 	"core-banking-ledger-engine/internal/service"
 	"core-banking-ledger-engine/internal/store"
 )
@@ -37,6 +39,27 @@ type env struct {
 	pool *pgxpool.Pool
 	svc  *service.Service
 	srv  *httptest.Server
+	m    *observability.Metrics
+	// logs holds the server-side error log, so a test can show the cause behind a 500.
+	logs *syncBuffer
+}
+
+// syncBuffer is a bytes.Buffer safe for the logger and the test to use from different goroutines.
+type syncBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *syncBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *syncBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
 }
 
 func newEnv(t *testing.T) *env {
@@ -52,16 +75,20 @@ func newEnv(t *testing.T) *env {
 		t.Fatalf("pool: %v", err)
 	}
 	t.Cleanup(pool.Close)
-	svc := service.New(pool)
+	m := observability.NewMetrics()
+	m.RegisterPool(pool)
+	svc := service.New(pool, service.WithRecorder(m))
+	logs := &syncBuffer{}
 	h := httpapi.NewHandler(httpapi.Deps{
-		Logger:  slog.New(slog.NewTextHandler(io.Discard, nil)),
+		Logger:  slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelError})),
 		Ping:    pool,
 		Timeout: 10 * time.Second,
 		Service: svc,
+		Metrics: m,
 	})
 	srv := httptest.NewServer(h)
 	t.Cleanup(srv.Close)
-	return &env{t: t, pool: pool, svc: svc, srv: srv}
+	return &env{t: t, pool: pool, svc: svc, srv: srv, m: m, logs: logs}
 }
 
 // ownerConn opens a dedicated session as ledger_owner. It is used only to hold locks in failure tests.

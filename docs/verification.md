@@ -273,7 +273,78 @@ These go beyond or interpret the design text. Each needs your approval, or a cha
 - No concurrency test for statements against concurrent postings beyond the snapshot and in-flight tests.
 - Phase 6 items (metrics wiring, OpenAPI, CI workflow, security review, stress target) are not started.
 
+## Phase 6 (2026-11-10)
+
+This phase was interrupted once, by a power and network loss during the first full race run. Recovery found the work
+intact and uncommitted. The interrupted run's log had finished and recorded real failures that had not yet been read.
+They are listed under "Defects found and fixed".
+
+### Commands and results
+
+| Check | Command | Exit | Result |
+|---|---|---|---|
+| Toolchain and vulnerabilities | `govulncheck ./...` on go1.26.10 | 0 | No vulnerabilities. Closes the GO-2026-6809 exception from Phase 2. |
+| Static checks | `scripts\fmt-check.ps1`, `go vet ./...`, `scripts\lint.ps1` (staticcheck 2026.2.1, govulncheck v1.8.0) | 0, 0, 0 | |
+| OpenAPI lint | `npx @redocly/cli@2.71.1 lint api/openapi.yaml` | 0 | valid |
+| Local CI | `scripts\ci.ps1` (fmt-check, vet, lint, test-race, sqlc-check, openapi-lint) | 0 | "ci passed". **Database-backed tests skip on the host**, which has no route to the test database. They run in Compose, below. |
+| Migration round trip | `DBTEST_ROUNDTRIP=1`, then `scripts\test-db.ps1` | 0 | `TestMigrationRoundTrip` passes: migrations 0001 to 0010 up, down, and up with identical schema fingerprints |
+| Full database suite, race, three runs | `scripts\test-db.ps1 -Race -Count 3` | 0 | 678 passes, 0 failures, 0 data races, across `dbtest`, `tests`, `service`, `http`, and `cmd/reconcile`. **This is the second attempt.** The first attempt on the same tree had one failure, `TestTransientFailureStoresNothing` (item 7), which was then fixed. Skipped by design: `TestMigrationRoundTrip` (run separately above) and `TestStressMixedWorkload` (run separately above). |
+| Stress, 5 minutes | `scripts\stress.ps1 -Duration 300s` | 0 | 98,672 requests (329 req/s; p50 35 ms, p95 126 ms, p99 249 ms) and 89,318 transactions, all references distinct. Statuses: 201 x 94,472 and 409 x 4,200. 6,969 replays, 0 mismatches. Whole-database reconciliation clean. |
+
+Test packages run with `-p 1`: they share one database (see item 5 below).
+
+### Phase 6 acceptance criteria
+
+| Criterion | Result |
+|---|---|
+| `make ci` (or `scripts\ci.ps1`) passes locally, exit codes recorded | Met for the host steps. The database-backed tests run separately in Compose (above), because `make` is not installed on this machine and the host cannot reach the test database. |
+| `govulncheck ./...` reports no reachable vulnerabilities | Met (exit 0) |
+| OpenAPI lint passes, and the route-enumeration test passes | Met. The route test was mutation-checked: removing one operation and one error code from the spec made it fail, and restoring them made it pass. |
+| Least-privilege test passes | Met: 61 forbidden statements, plus lock, grant, and positive checks |
+| `docs/security-review.md` records a finding and disposition for every item in deliverable 6 | Met |
+| The GitHub Actions workflow runs | **Not verified.** `.github/workflows/ci.yml` parses as YAML, and its steps were run locally in the same order. It has not run on GitHub. The first push will be its first real run. |
+
+### Defects found and fixed in this phase
+
+1. **Transaction references could collide (a real defect from Phase 3).** `submit_money_request` built the reference
+   from 8 random hex characters, which is 32 bits. By the birthday bound a collision becomes likely near 100,000
+   transactions. The stress test reproduced it at about 104,000 rows: `23505` on `journal_transactions_reference_key`,
+   returned to an innocent client as `500 INTERNAL`. **Fix:** migration `0010_reference_sequence.sql`. References now
+   come from a sequence, so they cannot collide, and they are at least 10 digits after the year, so they cannot equal an
+   old 8-character reference. The down migration restores the `0008` body exactly (checked by diff and by the
+   round-trip test). Evidence: a 5 minute stress run created 89,318 transactions with 89,318 distinct references.
+   **This changes the reference format and adds a migration, which is a design decision. See the report.**
+2. **`cmd/reconcile` inherited the API's 5 second statement timeout** and failed with `57014` on a larger database.
+   Fixed with `store.ReportingSession()` (4 minutes). Test: `TestReconcileSessionAllowsLongScans`.
+3. **A lost database connection returned `500`.** It now maps to `503 UNAVAILABLE`. Test:
+   `TestBackendTerminatedMidCallStoresNothing`.
+4. **The request timeout only cancelled the context.** It now answers `503` at the deadline. Tests:
+   `TestSlowHandlerReturns503` and two others.
+5. **Packages shared one database and interfered.** With packages running in parallel, the tamper tests took 15 to 25
+   seconds waiting on locks, and one deposit timed out after exactly 10 seconds. With packages run one at a time
+   (`-p 1`) the same tests take about 1 second. **The 10 second timeout did not recur, but I did not prove its cause.**
+   Lock contention is the likely explanation.
+6. **Test bugs.** A terminated-backend test counted rows by a key that repeated across iterations. The stress test
+   recorded the wrong owner for reversals (the API correctly answered 404) and replayed requests whose outcome is never
+   stored.
+7. **`TestTransientFailureStoresNothing` (Phase 4) was not deterministic.** It failed once, on the third of three runs
+   under load, with "key stored after a cancelled request". The test released a row lock immediately after the client's
+   context expired, while pgx delivers the cancel to the server asynchronously. A statement still waiting could take the
+   lock and commit after the client left. That is the case the design answers with 503 and a retry under the same key.
+   The test now waits until the server has dropped the waiter. **The race was not reproduced in isolation:** 40 runs
+   passed both with and without the wait. The explanation rests on reading the code and on the failure appearing only
+   in the full suite. The Phase 4 record's word "deterministic" for this test was too strong.
+
+### Limits of this evidence
+
+- The GitHub Actions workflow has not run (above).
+- `make` is not installed here. `scripts\ci.ps1` runs the same steps. The `Makefile` was edited but never executed.
+- The reconciliation mismatch gauge from architecture 14 is not exported (security review, O5).
+- Stress covers one API process and one database on one machine. It is not a capacity claim.
+- The 5 minute stress run happened before the final change to `TestTransientFailureStoresNothing`, which changed only
+  that test. The full suite was rerun after it.
+
 ## Git
 
-- Phase 2 is `b28429e`, Phase 3 is `9d6a1c4`, and Phase 4 is `e3ad665`. All three are on `origin/main`.
-- Phase 5 is **not committed**. It needs an explicit instruction.
+- Phase 2 is `b28429e`, Phase 3 is `9d6a1c4`, Phase 4 is `e3ad665`, and Phase 5 is `9aa38f0`. All four are on `origin/main`.
+- Phase 6 is **not committed**. It needs an explicit instruction.

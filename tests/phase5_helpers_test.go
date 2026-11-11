@@ -296,7 +296,7 @@ func readonlyPool(t *testing.T) *pgxpool.Pool {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	t.Cleanup(cancel)
-	pool, err := store.NewPool(ctx, url, 4, store.SessionOptions{})
+	pool, err := store.NewPool(ctx, url, 4, store.ReportingSession())
 	if err != nil {
 		t.Fatalf("readonly pool: %v", err)
 	}
@@ -370,4 +370,41 @@ func dump(lines []map[string]any) string {
 		fmt.Fprintln(&b, string(raw))
 	}
 	return b.String()
+}
+
+// envOrSkip returns an environment variable or skips the test when it is unset.
+func envOrSkip(t *testing.T, name string) string {
+	t.Helper()
+	v := os.Getenv(name)
+	if v == "" {
+		t.Skipf("%s not set", name)
+	}
+	return v
+}
+
+// waitForNoLockWaiters blocks until no session in this database is waiting for a lock that it has not been granted.
+// Call it while a test holds a lock that a request is queued behind, to be sure the server has finished with that
+// request before the lock is released. A waiter leaves when its statement is cancelled or when lock_timeout fires, so
+// the wait is bounded; the test fails if a waiter is still there after 8 seconds.
+func waitForNoLockWaiters(t *testing.T, q queryRower) {
+	t.Helper()
+	deadline := time.Now().Add(8 * time.Second)
+	for {
+		var waiting int
+		err := q.QueryRow(context.Background(), `
+			SELECT count(*) FROM pg_locks
+			 WHERE NOT granted
+			   AND (database IS NULL OR database = (SELECT oid FROM pg_database WHERE datname = current_database()))`).
+			Scan(&waiting)
+		if err != nil {
+			t.Fatalf("lock waiters: %v", err)
+		}
+		if waiting == 0 {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("%d session(s) still waiting for a lock after 8s", waiting)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
 }

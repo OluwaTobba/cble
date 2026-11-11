@@ -49,3 +49,19 @@ func ClassifyValidation(sqlstate string) (APIError, bool) {
 	e, ok := apiByValidation[sqlstate]
 	return e, ok
 }
+
+// APICodes returns every API error code a database rejection can produce, without duplicates, in no fixed order.
+// The OpenAPI test uses it to check that the specification documents each one.
+func APICodes() []string {
+	seen := map[string]bool{}
+	var out []string
+	for _, m := range []map[string]APIError{apiByLG, apiByValidation} {
+		for _, e := range m {
+			if !seen[e.Code] {
+				seen[e.Code] = true
+				out = append(out, e.Code)
+			}
+		}
+	}
+	return out
+}

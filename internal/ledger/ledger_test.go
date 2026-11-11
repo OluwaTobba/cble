@@ -3,8 +3,10 @@ package ledger
 import (
 	"errors"
 	"os"
+	"path/filepath"
 	"regexp"
 	"sort"
+	"strings"
 	"sync"
 	"testing"
 )
@@ -123,13 +125,10 @@ func TestLookupCurrency(t *testing.T) {
 // TestStoredRejectionsMatchFunction keeps the Go table and the SQL function in agreement. The function
 // lists the SQLSTATEs it stores as REJECTED. If one side changes without the other, this test fails.
 func TestStoredRejectionsMatchFunction(t *testing.T) {
-	src, err := os.ReadFile("../../db/migrations/0008_functions_public.sql")
-	if err != nil {
-		t.Fatalf("read migration: %v", err)
-	}
+	src := latestSubmitDefinition(t)
 	re := regexp.MustCompile(`SQLSTATE '(LG\d{3})'`)
 	var fromSQL []string
-	for _, m := range re.FindAllStringSubmatch(string(src), -1) {
+	for _, m := range re.FindAllStringSubmatch(src, -1) {
 		fromSQL = append(fromSQL, m[1])
 	}
 	fromGo := StoredRejections()
@@ -138,6 +137,32 @@ func TestStoredRejectionsMatchFunction(t *testing.T) {
 	if len(fromSQL) == 0 || !equal(fromSQL, fromGo) {
 		t.Fatalf("stored rejections differ: SQL=%v Go=%v", fromSQL, fromGo)
 	}
+}
+
+// latestSubmitDefinition returns the Up half of the newest migration that defines submit_money_request. A later
+// migration may replace the function (0010 did), so reading a fixed file would check a stale copy.
+func latestSubmitDefinition(t *testing.T) string {
+	t.Helper()
+	files, err := filepath.Glob("../../db/migrations/*.sql")
+	if err != nil || len(files) == 0 {
+		t.Fatalf("list migrations: %v", err)
+	}
+	sort.Strings(files)
+	for i := len(files) - 1; i >= 0; i-- {
+		raw, err := os.ReadFile(files[i])
+		if err != nil {
+			t.Fatalf("read %s: %v", files[i], err)
+		}
+		up := string(raw)
+		if cut := strings.Index(up, "-- +goose Down"); cut >= 0 {
+			up = up[:cut]
+		}
+		if strings.Contains(up, "FUNCTION ledger.submit_money_request(") {
+			return up
+		}
+	}
+	t.Fatal("no migration defines submit_money_request")
+	return ""
 }
 
 func equal(a, b []string) bool {

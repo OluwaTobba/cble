@@ -229,7 +229,7 @@ No update path is granted.
 - `CHECK (balance_minor = 0 OR last_posted_at IS NOT NULL)`.
 - Written only by `create_account`, `submit_money_request` (through `post_journal`), and `change_account_status`.
 
-**`journal_transactions`**: `id UUID PK`, `reference TEXT UNIQUE` (generated in SQL, for example `TXN-2026-XXXXXXXX`),
+**`journal_transactions`**: `id UUID PK`, `reference TEXT UNIQUE` (generated in SQL from the sequence `transaction_reference_seq`, for example `TXN-2026-0000000123`, at least 10 digits; migration 0010 replaced the original 8 random hex characters, which collide near 100,000 transactions),
 `kind CHECK (kind IN ('DEPOSIT','WITHDRAWAL','TRANSFER','REVERSAL'))`,
 `currency CHAR(3) REFERENCES currencies(code)`,
 `description TEXT CHECK (length(description) <= 280)`,

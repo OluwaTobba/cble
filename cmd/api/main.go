@@ -64,11 +64,14 @@ func run() error {
 		return fmt.Errorf("listen on HTTP_ADDR: %w", err)
 	}
 
+	metrics := observability.NewMetrics()
+	metrics.RegisterPool(pool)
 	handler := httpapi.NewHandler(httpapi.Deps{
 		Logger:  logger,
 		Ping:    pool,
 		Timeout: cfg.RequestTimeout,
-		Service: service.New(pool),
+		Service: service.New(pool, service.WithRecorder(metrics)),
+		Metrics: metrics,
 	})
 
 	logger.Info("api starting", "config", cfg.String(), "listen", ln.Addr().String())

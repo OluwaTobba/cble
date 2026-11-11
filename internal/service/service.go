@@ -8,7 +8,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"math/rand/v2"
+	"net"
 	"net/http"
 	"regexp"
 	"strings"
@@ -21,6 +23,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"core-banking-ledger-engine/internal/ledger"
+	"core-banking-ledger-engine/internal/observability"
 	"core-banking-ledger-engine/internal/store/db"
 )
 
@@ -50,17 +53,50 @@ type Outcome struct {
 	ErrorCode string    // SQLSTATE, for REJECTED
 }
 
+// Recorder receives the service's operational events. Implementations must use bounded labels only (architecture 14).
+// observability.Metrics implements it.
+type Recorder interface {
+	// Posting is the first execution of a money request: kind, COMPLETED or REJECTED, and the stored code if any.
+	Posting(kind, outcome, code string)
+	// Idempotency is how a money request met the idempotency table: new, replayed, or key_reused.
+	Idempotency(outcome string)
+	// Retry is one retried database call, by SQLSTATE.
+	Retry(sqlstate string)
+	// Invariant is a failure that should never occur on a posting path.
+	Invariant(code string)
+}
+
+type noRecorder struct{}
+
+func (noRecorder) Posting(string, string, string) {}
+func (noRecorder) Idempotency(string)             {}
+func (noRecorder) Retry(string)                   {}
+func (noRecorder) Invariant(string)               {}
+
 // Service is the application's use-case layer.
 type Service struct {
 	pool *pgxpool.Pool
 	q    *db.Queries
+	rec  Recorder
 	// backoff is the base delay between retries. Tests shorten it.
 	backoff time.Duration
 }
 
+// Option configures a Service.
+type Option func(*Service)
+
+// WithRecorder sends operational events to r.
+func WithRecorder(r Recorder) Option {
+	return func(s *Service) { s.rec = r }
+}
+
 // New builds a Service over a pool connected as ledger_app.
-func New(pool *pgxpool.Pool) *Service {
-	return &Service{pool: pool, q: db.New(pool), backoff: 10 * time.Millisecond}
+func New(pool *pgxpool.Pool, opts ...Option) *Service {
+	s := &Service{pool: pool, q: db.New(pool), rec: noRecorder{}, backoff: 10 * time.Millisecond}
+	for _, o := range opts {
+		o(s)
+	}
+	return s
 }
 
 // Ping reports whether the database answers. Used by readiness.
@@ -336,12 +372,17 @@ func (s *Service) submit(ctx context.Context, actor uuid.UUID, key, kind, descri
 	for attempt := 1; attempt <= maxAttempts; attempt++ {
 		raw, err := s.q.SubmitMoneyRequest(ctx, params)
 		if err == nil {
-			return parseOutcome(raw)
+			out, perr := parseOutcome(raw)
+			if perr == nil {
+				s.record(kind, out)
+			}
+			return out, perr
 		}
 		lastErr = err
 		if !retryable(err) {
 			break
 		}
+		s.rec.Retry(pgCode(err))
 		if attempt < maxAttempts {
 			if err := s.sleep(ctx, attempt); err != nil {
 				return Outcome{}, newErr(http.StatusServiceUnavailable, "UNAVAILABLE", "The request could not be completed. Retry it.")
@@ -351,7 +392,24 @@ func (s *Service) submit(ctx context.Context, actor uuid.UUID, key, kind, descri
 	if retryable(lastErr) {
 		return Outcome{}, newErr(http.StatusServiceUnavailable, "CONTENTION", "The ledger is busy. Retry the request.")
 	}
+	if c := pgCode(lastErr); observability.IsInvariantCode(c) {
+		s.rec.Invariant(c)
+	}
 	return Outcome{}, mapFunctionError("submit money request", lastErr)
+}
+
+// record counts a money request's outcome. A replay or key reuse is an idempotency event only. Only the first
+// execution counts as a posting, so replays do not inflate posting totals.
+func (s *Service) record(kind string, out Outcome) {
+	switch {
+	case out.Status == "KEY_REUSED":
+		s.rec.Idempotency("key_reused")
+	case out.Replayed:
+		s.rec.Idempotency("replayed")
+	default:
+		s.rec.Idempotency("new")
+		s.rec.Posting(kind, out.Status, out.ErrorCode)
+	}
 }
 
 func parseOutcome(raw []byte) (Outcome, error) {
@@ -515,13 +573,32 @@ func mapFunctionError(op string, err error) error {
 	if apiErr, ok := ledger.ClassifyStored(pgCode(err)); ok {
 		return newErr(apiErr.Status, apiErr.Code, "The request was not accepted.")
 	}
-	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) || pgCode(err) == "57014" {
-		return newErr(http.StatusServiceUnavailable, "UNAVAILABLE", "The request timed out. Retry it.")
+	if unavailable(err) {
+		return newErr(http.StatusServiceUnavailable, "UNAVAILABLE", "The request could not be completed. Retry it.")
 	}
 	return internal(op, err)
 }
 
+// unavailable reports failures where the database did not answer: a timeout, a cancelled statement, an
+// administrator shutdown, a connection error, or a connection that closed mid-call. The client cannot tell whether a
+// money request committed, so the answer is 503 and a retry with the same key (architecture 7).
+func unavailable(err error) bool {
+	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
+		return true
+	}
+	code := pgCode(err)
+	if code == "57014" || strings.HasPrefix(code, "57P") || strings.HasPrefix(code, "08") {
+		return true
+	}
+	var netErr net.Error
+	return errors.As(err, &netErr) || errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF)
+}
+
 func internal(op string, err error) error {
+	if unavailable(err) {
+		return &Error{Status: http.StatusServiceUnavailable, Code: "UNAVAILABLE",
+			Message: "The request could not be completed. Retry it.", Cause: err}
+	}
 	return &Error{Status: http.StatusInternalServerError, Code: "INTERNAL",
 		Message: fmt.Sprintf("An unexpected error occurred (%s).", op), Cause: err}
 }

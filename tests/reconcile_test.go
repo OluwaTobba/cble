@@ -201,3 +201,27 @@ func TestReconcileClearingIdentityDrift(t *testing.T) {
 		t.Fatal("database changed after reconciliation")
 	}
 }
+
+// TestReconcileSessionAllowsLongScans: cmd/reconcile scans whole tables, so its session must not inherit the API's
+// 5 second statement timeout. The first full Phase 6 race run failed with SQLSTATE 57014 for this reason.
+func TestReconcileSessionAllowsLongScans(t *testing.T) {
+	ctx := context.Background()
+	var reportStatement, reportIdle string
+	if err := readonlyPool(t).QueryRow(ctx, `SELECT current_setting('statement_timeout'),
+	                                                current_setting('idle_in_transaction_session_timeout')`).
+		Scan(&reportStatement, &reportIdle); err != nil {
+		t.Fatalf("reconcile session settings: %v", err)
+	}
+	if reportStatement != "4min" || reportIdle != "4min" {
+		t.Fatalf("reconcile session: statement_timeout=%s idle_in_transaction=%s, want 4min and 4min", reportStatement, reportIdle)
+	}
+
+	e := newEnv(t)
+	var apiStatement string
+	if err := e.pool.QueryRow(ctx, `SELECT current_setting('statement_timeout')`).Scan(&apiStatement); err != nil {
+		t.Fatalf("api session settings: %v", err)
+	}
+	if apiStatement != "5s" {
+		t.Fatalf("API statement_timeout = %s, want 5s (the API must keep its short timeout)", apiStatement)
+	}
+}

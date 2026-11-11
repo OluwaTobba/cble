@@ -1,0 +1,795 @@
+openapi: 3.1.0
+info:
+  title: Core Banking Ledger Engine API
+  version: 0.1.0
+  summary: Educational double-entry ledger service. Not a production banking product.
+  description: |
+    A double-entry ledger over PostgreSQL. Amounts are integers in minor units (kobo for NGN).
+
+    **Identity.** The only identity mode is a development header, `X-Customer-ID`. It is not authentication.
+    Anyone who can reach the API can claim any customer. Production authentication is future work
+    (architecture section 8.3).
+
+    **Idempotency.** Money-moving routes require an `Idempotency-Key` header. The same key with the same request
+    returns the original outcome with `Idempotent-Replayed: true`. The same key with a different request returns
+    `422 IDEMPOTENCY_KEY_REUSED`. Business rejections (for example insufficient funds) are stored under the key and
+    replay identically. Validation failures (a malformed key or amount) are not stored, so a corrected request may
+    reuse the key. A replay is identical to the original in status and in every body field except
+    `error.request_id`, which is the ID of the replaying request.
+
+    **Request IDs.** Every response carries `X-Request-ID`. A valid incoming value (1 to 64 characters from
+    `A-Za-z0-9._-`) is echoed. Otherwise one is generated.
+
+    **Statements.** A statement is a series of requests. The first request fixes a snapshot. Pass `next_cursor` back
+    as `cursor` to continue the same snapshot. Postings made after the first request do not appear in the series.
+servers:
+  - url: http://localhost:8080
+    description: Local development stack (docker compose)
+tags:
+  - name: Operations
+    description: Liveness, readiness, and metrics. No identity header.
+  - name: Customers
+    description: Customer records. Creation needs no identity header.
+  - name: Accounts
+    description: Accounts, balances, and status changes.
+  - name: Money
+    description: Deposits, withdrawals, transfers, and reversals. Each requires `Idempotency-Key`.
+  - name: History
+    description: Statements, account history, and transaction detail.
+security:
+  - DevelopmentIdentity: []
+paths:
+  /healthz:
+    get:
+      operationId: getHealth
+      tags: [Operations]
+      summary: Liveness
+      description: Does not touch the database.
+      security: []
+      responses:
+        "200":
+          description: The process is running.
+          headers:
+            X-Request-ID: {$ref: "#/components/headers/XRequestId"}
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [status]
+                properties:
+                  status: {type: string, const: ok}
+        "4XX": {$ref: "#/components/responses/Error"}
+  /readyz:
+    get:
+      operationId: getReadiness
+      tags: [Operations]
+      summary: Readiness
+      description: Pings the database with a short timeout. The failure cause is logged, never returned.
+      security: []
+      responses:
+        "200":
+          description: The database answers.
+          headers:
+            X-Request-ID: {$ref: "#/components/headers/XRequestId"}
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [status]
+                properties:
+                  status: {type: string, const: ready}
+        "503":
+          description: The database does not answer.
+          headers:
+            X-Request-ID: {$ref: "#/components/headers/XRequestId"}
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [status]
+                properties:
+                  status: {type: string, const: unavailable}
+        "4XX": {$ref: "#/components/responses/Error"}
+  /metrics:
+    get:
+      operationId: getMetrics
+      tags: [Operations]
+      summary: Prometheus metrics
+      description: |
+        Not public. The MVP serves it on the API listener, so restrict it at the network layer.
+        Labels are bounded enums. They never carry account IDs, transaction IDs, or amounts.
+      security: []
+      responses:
+        "200":
+          description: Prometheus text exposition format.
+          headers:
+            X-Request-ID: {$ref: "#/components/headers/XRequestId"}
+          content:
+            text/plain:
+              schema: {type: string}
+        "4XX": {$ref: "#/components/responses/Error"}
+  /api/v1/customers:
+    post:
+      operationId: createCustomer
+      tags: [Customers]
+      summary: Create a customer
+      description: Not idempotent. A duplicate email returns `409 EMAIL_EXISTS`. No identity header is required.
+      security: []
+      parameters:
+        - {$ref: "#/components/parameters/RequestId"}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/CreateCustomerRequest"}
+      responses:
+        "201":
+          description: Customer created.
+          headers:
+            X-Request-ID: {$ref: "#/components/headers/XRequestId"}
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Customer"}
+        "400": {$ref: "#/components/responses/BadRequest"}
+        "409": {$ref: "#/components/responses/Conflict"}
+        "413": {$ref: "#/components/responses/PayloadTooLarge"}
+        "5XX": {$ref: "#/components/responses/Error"}
+  /api/v1/customers/{customer_id}:
+    get:
+      operationId: getCustomer
+      tags: [Customers]
+      summary: Get the caller's own customer record
+      description: Any other customer ID returns 404.
+      parameters:
+        - {$ref: "#/components/parameters/CustomerIdPath"}
+        - {$ref: "#/components/parameters/RequestId"}
+      responses:
+        "200":
+          description: The customer.
+          headers:
+            X-Request-ID: {$ref: "#/components/headers/XRequestId"}
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Customer"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "404": {$ref: "#/components/responses/NotFound"}
+        "5XX": {$ref: "#/components/responses/Error"}
+  /api/v1/accounts:
+    post:
+      operationId: createAccount
+      tags: [Accounts]
+      summary: Create an account for the caller
+      description: Not idempotent. Two calls create two accounts.
+      parameters:
+        - {$ref: "#/components/parameters/RequestId"}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/CreateAccountRequest"}
+      responses:
+        "201":
+          description: Account created with a zero balance.
+          headers:
+            X-Request-ID: {$ref: "#/components/headers/XRequestId"}
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Account"}
+        "400": {$ref: "#/components/responses/BadRequest"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "413": {$ref: "#/components/responses/PayloadTooLarge"}
+        "422": {$ref: "#/components/responses/Unprocessable"}
+        "5XX": {$ref: "#/components/responses/Error"}
+  /api/v1/accounts/{account_id}:
+    get:
+      operationId: getAccount
+      tags: [Accounts]
+      summary: Get an account the caller owns
+      parameters:
+        - {$ref: "#/components/parameters/AccountId"}
+        - {$ref: "#/components/parameters/RequestId"}
+      responses:
+        "200":
+          description: The account.
+          headers:
+            X-Request-ID: {$ref: "#/components/headers/XRequestId"}
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Account"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "404": {$ref: "#/components/responses/NotFound"}
+        "5XX": {$ref: "#/components/responses/Error"}
+  /api/v1/accounts/{account_id}/balance:
+    get:
+      operationId: getBalance
+      tags: [Accounts]
+      summary: Projected balance
+      description: The balance projection, updated in the same transaction as each posting.
+      parameters:
+        - {$ref: "#/components/parameters/AccountId"}
+        - {$ref: "#/components/parameters/RequestId"}
+      responses:
+        "200":
+          description: The balance.
+          headers:
+            X-Request-ID: {$ref: "#/components/headers/XRequestId"}
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Balance"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "404": {$ref: "#/components/responses/NotFound"}
+        "5XX": {$ref: "#/components/responses/Error"}
+  /api/v1/accounts/{account_id}/status:
+    patch:
+      operationId: changeAccountStatus
+      tags: [Accounts]
+      summary: Change account status
+      description: |
+        Idempotent by definition: requesting the current status returns it and writes no audit event.
+        Closing requires a zero balance. `CLOSED` is final.
+      parameters:
+        - {$ref: "#/components/parameters/AccountId"}
+        - {$ref: "#/components/parameters/RequestId"}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/StatusRequest"}
+      responses:
+        "200":
+          description: The status after the call.
+          headers:
+            X-Request-ID: {$ref: "#/components/headers/XRequestId"}
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/StatusResponse"}
+        "400": {$ref: "#/components/responses/BadRequest"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "404": {$ref: "#/components/responses/NotFound"}
+        "409": {$ref: "#/components/responses/Conflict"}
+        "413": {$ref: "#/components/responses/PayloadTooLarge"}
+        "5XX": {$ref: "#/components/responses/Error"}
+  /api/v1/accounts/{account_id}/deposits:
+    post:
+      operationId: deposit
+      tags: [Money]
+      summary: Deposit
+      description: Credits the account from settlement clearing.
+      parameters:
+        - {$ref: "#/components/parameters/AccountId"}
+        - {$ref: "#/components/parameters/IdempotencyKey"}
+        - {$ref: "#/components/parameters/RequestId"}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/MoneyRequest"}
+      responses:
+        "201": {$ref: "#/components/responses/Posted"}
+        "400": {$ref: "#/components/responses/BadRequest"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "404": {$ref: "#/components/responses/NotFound"}
+        "413": {$ref: "#/components/responses/PayloadTooLarge"}
+        "422": {$ref: "#/components/responses/Unprocessable"}
+        "503": {$ref: "#/components/responses/Unavailable"}
+        "5XX": {$ref: "#/components/responses/Error"}
+  /api/v1/accounts/{account_id}/withdrawals:
+    post:
+      operationId: withdraw
+      tags: [Money]
+      summary: Withdraw
+      description: Debits the account to settlement clearing. Insufficient funds are stored as a rejection.
+      parameters:
+        - {$ref: "#/components/parameters/AccountId"}
+        - {$ref: "#/components/parameters/IdempotencyKey"}
+        - {$ref: "#/components/parameters/RequestId"}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/MoneyRequest"}
+      responses:
+        "201": {$ref: "#/components/responses/Posted"}
+        "400": {$ref: "#/components/responses/BadRequest"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "404": {$ref: "#/components/responses/NotFound"}
+        "413": {$ref: "#/components/responses/PayloadTooLarge"}
+        "422": {$ref: "#/components/responses/Unprocessable"}
+        "503": {$ref: "#/components/responses/Unavailable"}
+        "5XX": {$ref: "#/components/responses/Error"}
+  /api/v1/transfers:
+    post:
+      operationId: transfer
+      tags: [Money]
+      summary: Transfer
+      description: |
+        Moves money from an account the caller owns to any account in the same currency. The destination need not be
+        owned by the caller.
+      parameters:
+        - {$ref: "#/components/parameters/IdempotencyKey"}
+        - {$ref: "#/components/parameters/RequestId"}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/TransferRequest"}
+      responses:
+        "201": {$ref: "#/components/responses/Posted"}
+        "400": {$ref: "#/components/responses/BadRequest"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "404": {$ref: "#/components/responses/NotFound"}
+        "413": {$ref: "#/components/responses/PayloadTooLarge"}
+        "422": {$ref: "#/components/responses/Unprocessable"}
+        "503": {$ref: "#/components/responses/Unavailable"}
+        "5XX": {$ref: "#/components/responses/Error"}
+  /api/v1/transactions/{transaction_id}/reversals:
+    post:
+      operationId: reverseTransaction
+      tags: [Money]
+      summary: Reverse a transaction
+      description: |
+        Posts a compensating transaction. Allowed once per original, for deposits, withdrawals, and transfers, and only
+        if every account the reversal debits can pay now and every touched account is ACTIVE. The original is never
+        changed. The caller must own an account the original touched.
+      parameters:
+        - {$ref: "#/components/parameters/TransactionId"}
+        - {$ref: "#/components/parameters/IdempotencyKey"}
+        - {$ref: "#/components/parameters/RequestId"}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/ReversalRequest"}
+      responses:
+        "201": {$ref: "#/components/responses/Posted"}
+        "400": {$ref: "#/components/responses/BadRequest"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "404": {$ref: "#/components/responses/NotFound"}
+        "409": {$ref: "#/components/responses/Conflict"}
+        "413": {$ref: "#/components/responses/PayloadTooLarge"}
+        "422": {$ref: "#/components/responses/Unprocessable"}
+        "503": {$ref: "#/components/responses/Unavailable"}
+        "5XX": {$ref: "#/components/responses/Error"}
+  /api/v1/accounts/{account_id}/statement:
+    get:
+      operationId: getStatement
+      tags: [History]
+      summary: Account statement
+      description: |
+        Posted activity with opening and closing balances. Dates are UTC calendar dates, inclusive at both ends.
+        Every page of a series carries the same `closing_balance_minor`.
+      parameters:
+        - {$ref: "#/components/parameters/AccountId"}
+        - {$ref: "#/components/parameters/From"}
+        - {$ref: "#/components/parameters/To"}
+        - {$ref: "#/components/parameters/Limit"}
+        - {$ref: "#/components/parameters/Cursor"}
+        - {$ref: "#/components/parameters/RequestId"}
+      responses:
+        "200":
+          description: One page of the statement.
+          headers:
+            X-Request-ID: {$ref: "#/components/headers/XRequestId"}
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/StatementPage"}
+        "400": {$ref: "#/components/responses/BadRequest"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "404": {$ref: "#/components/responses/NotFound"}
+        "422": {$ref: "#/components/responses/Unprocessable"}
+        "5XX": {$ref: "#/components/responses/Error"}
+  /api/v1/accounts/{account_id}/transactions:
+    get:
+      operationId: getHistory
+      tags: [History]
+      summary: Account transaction history
+      description: The same window and cursor as the statement, without balances.
+      parameters:
+        - {$ref: "#/components/parameters/AccountId"}
+        - {$ref: "#/components/parameters/From"}
+        - {$ref: "#/components/parameters/To"}
+        - {$ref: "#/components/parameters/Limit"}
+        - {$ref: "#/components/parameters/Cursor"}
+        - {$ref: "#/components/parameters/RequestId"}
+      responses:
+        "200":
+          description: One page of history.
+          headers:
+            X-Request-ID: {$ref: "#/components/headers/XRequestId"}
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/HistoryPage"}
+        "400": {$ref: "#/components/responses/BadRequest"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "404": {$ref: "#/components/responses/NotFound"}
+        "422": {$ref: "#/components/responses/Unprocessable"}
+        "5XX": {$ref: "#/components/responses/Error"}
+  /api/v1/transactions/{transaction_id}:
+    get:
+      operationId: getTransaction
+      tags: [History]
+      summary: Transaction detail
+      description: |
+        Visible only to a caller who owns an account the transaction touches. Legs on accounts the caller does not own
+        show direction and amount only.
+      parameters:
+        - {$ref: "#/components/parameters/TransactionId"}
+        - {$ref: "#/components/parameters/RequestId"}
+      responses:
+        "200":
+          description: The transaction.
+          headers:
+            X-Request-ID: {$ref: "#/components/headers/XRequestId"}
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/TransactionDetail"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "404": {$ref: "#/components/responses/NotFound"}
+        "5XX": {$ref: "#/components/responses/Error"}
+components:
+  securitySchemes:
+    DevelopmentIdentity:
+      type: apiKey
+      in: header
+      name: X-Customer-ID
+      description: Development identity only. This is not authentication. Production refuses this mode.
+  headers:
+    XRequestId:
+      description: The request ID, echoed from the request or generated.
+      schema: {type: string, minLength: 1, maxLength: 64}
+    IdempotentReplayed:
+      description: Present with the value `true` when the response is a replay of an earlier request with the same key.
+      schema: {type: string, const: "true"}
+  parameters:
+    RequestId:
+      name: X-Request-ID
+      in: header
+      required: false
+      description: Optional caller-supplied request ID, 1 to 64 characters from `A-Za-z0-9._-`.
+      schema: {type: string, minLength: 1, maxLength: 64, pattern: "^[A-Za-z0-9._-]{1,64}$"}
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: true
+      description: 1 to 255 printable ASCII characters (`!` to `~`). Scoped to the calling customer.
+      schema: {type: string, minLength: 1, maxLength: 255, pattern: "^[!-~]{1,255}$"}
+    CustomerIdPath:
+      name: customer_id
+      in: path
+      required: true
+      schema: {type: string, format: uuid}
+    AccountId:
+      name: account_id
+      in: path
+      required: true
+      schema: {type: string, format: uuid}
+    TransactionId:
+      name: transaction_id
+      in: path
+      required: true
+      schema: {type: string, format: uuid}
+    From:
+      name: from
+      in: query
+      required: false
+      description: First UTC date included, `YYYY-MM-DD`. Omitted means no lower bound.
+      schema: {type: string, format: date}
+    To:
+      name: to
+      in: query
+      required: false
+      description: Last UTC date included, `YYYY-MM-DD`. Omitted means no upper bound. Must not precede `from`.
+      schema: {type: string, format: date}
+    Limit:
+      name: limit
+      in: query
+      required: false
+      description: Page size, 1 to 200. Default 50.
+      schema: {type: integer, minimum: 1, maximum: 200, default: 50}
+    Cursor:
+      name: cursor
+      in: query
+      required: false
+      description: Opaque token from a previous page's `next_cursor`, at most 512 bytes.
+      schema: {type: string, maxLength: 512}
+  responses:
+    Posted:
+      description: |
+        The transaction was posted. A replay of an earlier success has the same status and body and adds
+        `Idempotent-Replayed: true`.
+      headers:
+        X-Request-ID: {$ref: "#/components/headers/XRequestId"}
+        Idempotent-Replayed: {$ref: "#/components/headers/IdempotentReplayed"}
+      content:
+        application/json:
+          schema: {$ref: "#/components/schemas/MoneyResponse"}
+    Error:
+      description: An error. `error.code` is one of the documented codes.
+      headers:
+        X-Request-ID: {$ref: "#/components/headers/XRequestId"}
+      content:
+        application/json:
+          schema: {$ref: "#/components/schemas/Error"}
+    BadRequest:
+      description: |
+        The request is malformed: `INVALID_REQUEST`, `INVALID_IDEMPOTENCY_KEY`, `INVALID_DATE`, `INVALID_LIMIT`, or
+        `INVALID_CURSOR`. Nothing is stored.
+      headers:
+        X-Request-ID: {$ref: "#/components/headers/XRequestId"}
+      content:
+        application/json:
+          schema: {$ref: "#/components/schemas/Error"}
+    Unauthorized:
+      description: "`UNAUTHENTICATED`: the `X-Customer-ID` header is missing or not a UUID."
+      headers:
+        X-Request-ID: {$ref: "#/components/headers/XRequestId"}
+      content:
+        application/json:
+          schema: {$ref: "#/components/schemas/Error"}
+    NotFound:
+      description: |
+        `NOT_FOUND`. The resource does not exist or the caller does not own it. The two cases are not distinguished.
+      headers:
+        X-Request-ID: {$ref: "#/components/headers/XRequestId"}
+      content:
+        application/json:
+          schema: {$ref: "#/components/schemas/Error"}
+    Conflict:
+      description: |
+        `EMAIL_EXISTS`, `INVALID_TRANSITION`, `ACCOUNT_NOT_EMPTY`, `ALREADY_REVERSED`, or `NOT_REVERSIBLE`.
+      headers:
+        X-Request-ID: {$ref: "#/components/headers/XRequestId"}
+        Idempotent-Replayed: {$ref: "#/components/headers/IdempotentReplayed"}
+      content:
+        application/json:
+          schema: {$ref: "#/components/schemas/Error"}
+    PayloadTooLarge:
+      description: "`PAYLOAD_TOO_LARGE`: the body exceeds 64 KiB."
+      headers:
+        X-Request-ID: {$ref: "#/components/headers/XRequestId"}
+      content:
+        application/json:
+          schema: {$ref: "#/components/schemas/Error"}
+    Unprocessable:
+      description: |
+        The request is well formed but refused: `INSUFFICIENT_FUNDS`, `ACCOUNT_NOT_ACTIVE`, `BALANCE_LIMIT_EXCEEDED`,
+        `CURRENCY_MISMATCH`, `INVALID_AMOUNT`, `INVALID_POSTING`, `SELF_TRANSFER_NOT_ALLOWED`, `INVALID_DATE_RANGE`, or
+        `IDEMPOTENCY_KEY_REUSED`. Business rejections are stored under the key and replay identically, with
+        `Idempotent-Replayed: true`.
+      headers:
+        X-Request-ID: {$ref: "#/components/headers/XRequestId"}
+        Idempotent-Replayed: {$ref: "#/components/headers/IdempotentReplayed"}
+      content:
+        application/json:
+          schema: {$ref: "#/components/schemas/Error"}
+    Unavailable:
+      description: |
+        `UNAVAILABLE` (timeout or lost database connection) or `CONTENTION` (retries exhausted). The client cannot tell
+        whether the request committed. Retry with the same `Idempotency-Key`; nothing is posted twice.
+      headers:
+        X-Request-ID: {$ref: "#/components/headers/XRequestId"}
+      content:
+        application/json:
+          schema: {$ref: "#/components/schemas/Error"}
+  schemas:
+    ErrorCode:
+      type: string
+      description: The closed set of error codes.
+      enum:
+        - ACCOUNT_NOT_ACTIVE
+        - ACCOUNT_NOT_EMPTY
+        - ALREADY_REVERSED
+        - BALANCE_LIMIT_EXCEEDED
+        - CONTENTION
+        - CURRENCY_MISMATCH
+        - EMAIL_EXISTS
+        - IDEMPOTENCY_KEY_REUSED
+        - INSUFFICIENT_FUNDS
+        - INTERNAL
+        - INVALID_AMOUNT
+        - INVALID_CURSOR
+        - INVALID_DATE
+        - INVALID_DATE_RANGE
+        - INVALID_IDEMPOTENCY_KEY
+        - INVALID_LIMIT
+        - INVALID_POSTING
+        - INVALID_REQUEST
+        - INVALID_TRANSITION
+        - NOT_FOUND
+        - NOT_REVERSIBLE
+        - PAYLOAD_TOO_LARGE
+        - SELF_TRANSFER_NOT_ALLOWED
+        - UNAUTHENTICATED
+        - UNAVAILABLE
+    Error:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: object
+          required: [code, message, request_id]
+          properties:
+            code: {$ref: "#/components/schemas/ErrorCode"}
+            message: {type: string, description: A fixed message. It never contains database details.}
+            request_id: {type: string, description: The ID of this request. On a replay it differs from the original.}
+    Currency:
+      type: string
+      description: ISO 4217 code. Only NGN is supported.
+      enum: [NGN]
+    CreateCustomerRequest:
+      type: object
+      additionalProperties: false
+      required: [full_name, email]
+      properties:
+        full_name: {type: string, minLength: 1, maxLength: 200}
+        email: {type: string, maxLength: 254, description: Stored in lower case. Unique.}
+    Customer:
+      type: object
+      required: [id, full_name, email]
+      properties:
+        id: {type: string, format: uuid}
+        full_name: {type: string}
+        email: {type: string}
+    CreateAccountRequest:
+      type: object
+      additionalProperties: false
+      required: [currency]
+      properties:
+        currency: {$ref: "#/components/schemas/Currency"}
+    Account:
+      type: object
+      required: [account_id, account_number, currency, status, balance_minor]
+      properties:
+        account_id: {type: string, format: uuid}
+        account_number: {type: string}
+        currency: {$ref: "#/components/schemas/Currency"}
+        status: {$ref: "#/components/schemas/AccountStatus"}
+        balance_minor: {type: integer, format: int64, minimum: 0, maximum: 10000000000000}
+        closed_at: {type: string, format: date-time}
+    AccountStatus:
+      type: string
+      enum: [ACTIVE, FROZEN, CLOSED]
+    Balance:
+      type: object
+      required: [account_id, currency, balance_minor]
+      properties:
+        account_id: {type: string, format: uuid}
+        currency: {$ref: "#/components/schemas/Currency"}
+        balance_minor: {type: integer, format: int64, minimum: 0, maximum: 10000000000000}
+    StatusRequest:
+      type: object
+      additionalProperties: false
+      required: [status]
+      properties:
+        status: {$ref: "#/components/schemas/AccountStatus"}
+    StatusResponse:
+      type: object
+      required: [account_id, status]
+      properties:
+        account_id: {type: string, format: uuid}
+        status: {$ref: "#/components/schemas/AccountStatus"}
+    MoneyRequest:
+      type: object
+      additionalProperties: false
+      required: [amount_minor, currency]
+      properties:
+        amount_minor:
+          type: integer
+          format: int64
+          minimum: 1
+          maximum: 1000000000000
+          description: Minor units. Integers only; a decimal is refused.
+        currency: {$ref: "#/components/schemas/Currency"}
+        description: {type: string, maxLength: 280}
+    TransferRequest:
+      type: object
+      additionalProperties: false
+      required: [source_account_id, destination_account_id, amount_minor, currency]
+      properties:
+        source_account_id: {type: string, format: uuid}
+        destination_account_id: {type: string, format: uuid}
+        amount_minor: {type: integer, format: int64, minimum: 1, maximum: 1000000000000}
+        currency: {$ref: "#/components/schemas/Currency"}
+        description: {type: string, maxLength: 280}
+    ReversalRequest:
+      type: object
+      additionalProperties: false
+      required: [reason]
+      properties:
+        reason: {type: string, minLength: 1, maxLength: 280}
+    Journal:
+      type: object
+      required: [transaction_id, reference, kind, currency, amount_minor, posted_at]
+      properties:
+        transaction_id: {type: string, format: uuid}
+        reference: {type: string}
+        kind: {type: string, enum: [DEPOSIT, WITHDRAWAL, TRANSFER, REVERSAL]}
+        currency: {$ref: "#/components/schemas/Currency"}
+        amount_minor: {type: integer, format: int64}
+        description: {type: string}
+        posted_at: {type: string, format: date-time}
+        reversal_of: {type: string, format: uuid}
+        account_id: {type: string, format: uuid, description: "The requesting account, when the route names one."}
+        balance_after_minor: {type: integer, format: int64, description: That account's balance after this posting.}
+    MoneyResponse:
+      type: object
+      required: [transaction]
+      properties:
+        transaction: {$ref: "#/components/schemas/Journal"}
+    StatementItem:
+      type: object
+      required: [transaction_id, reference, kind, direction, amount_minor, currency, posted_at, balance_after_minor]
+      properties:
+        transaction_id: {type: string, format: uuid}
+        reference: {type: string}
+        kind: {type: string, enum: [DEPOSIT, WITHDRAWAL, TRANSFER, REVERSAL]}
+        direction: {type: string, enum: [DEBIT, CREDIT], description: Of this account's entry.}
+        amount_minor: {type: integer, format: int64}
+        currency: {$ref: "#/components/schemas/Currency"}
+        posted_at: {type: string, format: date-time}
+        balance_after_minor: {type: integer, format: int64}
+    StatementPage:
+      type: object
+      required: [account_id, currency, opening_balance_minor, closing_balance_minor, as_of, items]
+      properties:
+        account_id: {type: string, format: uuid}
+        currency: {$ref: "#/components/schemas/Currency"}
+        opening_balance_minor: {type: integer, format: int64}
+        closing_balance_minor: {type: integer, format: int64}
+        as_of: {type: string, format: date-time, description: Server time of the series' first request.}
+        items:
+          type: array
+          items: {$ref: "#/components/schemas/StatementItem"}
+        next_cursor: {type: string, description: Absent on the last page.}
+    HistoryItem:
+      type: object
+      required: [transaction_id, reference, kind, direction, amount_minor, currency, posted_at]
+      properties:
+        transaction_id: {type: string, format: uuid}
+        reference: {type: string}
+        kind: {type: string, enum: [DEPOSIT, WITHDRAWAL, TRANSFER, REVERSAL]}
+        direction: {type: string, enum: [DEBIT, CREDIT]}
+        amount_minor: {type: integer, format: int64}
+        currency: {$ref: "#/components/schemas/Currency"}
+        posted_at: {type: string, format: date-time}
+    HistoryPage:
+      type: object
+      required: [account_id, as_of, items]
+      properties:
+        account_id: {type: string, format: uuid}
+        as_of: {type: string, format: date-time}
+        items:
+          type: array
+          items: {$ref: "#/components/schemas/HistoryItem"}
+        next_cursor: {type: string, description: Absent on the last page.}
+    TransactionEntry:
+      type: object
+      required: [direction, amount_minor]
+      properties:
+        direction: {type: string, enum: [DEBIT, CREDIT]}
+        amount_minor: {type: integer, format: int64}
+        settlement_clearing: {type: boolean, description: True for the leg on the settlement clearing account.}
+        counterparty: {type: boolean, description: True for a leg on an account the caller does not own.}
+        account_id: {type: string, format: uuid, description: Present only for accounts the caller owns.}
+        balance_after_minor: {type: integer, format: int64, description: Present only for accounts the caller owns.}
+    AuditSummary:
+      type: object
+      required: [event_type, occurred_at]
+      properties:
+        event_type: {type: string}
+        occurred_at: {type: string, format: date-time}
+    TransactionDetail:
+      allOf:
+        - $ref: "#/components/schemas/Journal"
+        - type: object
+          required: [reversed_by, entries, audit]
+          properties:
+            reversed_by:
+              type: array
+              items: {type: string, format: uuid}
+            entries:
+              type: array
+              items: {$ref: "#/components/schemas/TransactionEntry"}
+            audit:
+              type: array
+              items: {$ref: "#/components/schemas/AuditSummary"}

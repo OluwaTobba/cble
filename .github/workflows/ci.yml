@@ -1,0 +1,108 @@
+# Runs the steps of `make ci` (fmt-check, vet, lint, test-race, sqlc-check, openapi-lint) against a PostgreSQL service
+# container with the roles bootstrapped and migrations applied. `make fmt` is never run here: CI must not rewrite files.
+#
+# Third-party actions are pinned by commit SHA (the tag is in the comment). Tool versions are pinned in the env block.
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  STATICCHECK_VERSION: 2026.2.1
+  GOVULNCHECK_VERSION: v1.8.0
+  SQLC_VERSION: v1.31.1
+  # Keep equal to REDOCLY_VERSION in the Makefile and scripts/openapi-lint.ps1.
+  REDOCLY_VERSION: 2.71.1
+
+jobs:
+  ci:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    services:
+      postgres:
+        image: postgres:17.5
+        env:
+          POSTGRES_DB: ledger
+          POSTGRES_USER: postgres
+          # Throwaway superuser for this job's own container, which is not reachable from outside the runner.
+          POSTGRES_PASSWORD: ci-throwaway-superuser
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d ledger"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 20
+
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+
+      - uses: actions/setup-go@d35c59abb061a4a6fb18e82ac0862c26744d6ab5 # v5.5.0
+        with:
+          go-version-file: go.mod
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: "22"
+
+      - name: Install pinned tools
+        run: |
+          go install honnef.co/go/tools/cmd/staticcheck@${STATICCHECK_VERSION}
+          go install golang.org/x/vuln/cmd/govulncheck@${GOVULNCHECK_VERSION}
+          go install github.com/sqlc-dev/sqlc/cmd/sqlc@${SQLC_VERSION}
+          echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+
+      - name: Generate role passwords
+        run: |
+          for r in MIGRATOR APP READONLY; do
+            pw="$(openssl rand -hex 16)"
+            echo "::add-mask::$pw"
+            echo "LEDGER_${r}_PASSWORD=$pw" >> "$GITHUB_ENV"
+          done
+
+      - name: Bootstrap database roles
+        env:
+          PGHOST: localhost
+          PGPASSWORD: ci-throwaway-superuser
+          POSTGRES_DB: ledger
+          POSTGRES_USER: postgres
+        run: sh deploy/postgres/init-roles.sh
+
+      - name: Apply migrations
+        env:
+          APP_ENV: test
+        run: |
+          export DATABASE_MIGRATE_URL="postgres://ledger_migrator:${LEDGER_MIGRATOR_PASSWORD}@localhost:5432/ledger?sslmode=disable"
+          go run ./cmd/migrate up
+
+      - name: make ci
+        env:
+          TEST_APP_DATABASE_URL: postgres://ledger_app:${{ env.LEDGER_APP_PASSWORD }}@localhost:5432/ledger?sslmode=disable
+          TEST_MIGRATOR_DATABASE_URL: postgres://ledger_migrator:${{ env.LEDGER_MIGRATOR_PASSWORD }}@localhost:5432/ledger?sslmode=disable
+          TEST_READONLY_DATABASE_URL: postgres://ledger_readonly:${{ env.LEDGER_READONLY_PASSWORD }}@localhost:5432/ledger?sslmode=disable
+          TEST_SUPERUSER_DATABASE_URL: postgres://postgres:ci-throwaway-superuser@localhost:5432/ledger?sslmode=disable
+        run: make ci
+
+      - name: Reconcile the database the tests left behind
+        env:
+          APP_ENV: test
+        run: |
+          export DATABASE_READONLY_URL="postgres://ledger_readonly:${LEDGER_READONLY_PASSWORD}@localhost:5432/ledger?sslmode=disable"
+          go run ./cmd/reconcile
+
+      - name: Migration round trip (rebuilds the schema, so it runs last)
+        env:
+          DBTEST_ROUNDTRIP: "1"
+          TEST_APP_DATABASE_URL: postgres://ledger_app:${{ env.LEDGER_APP_PASSWORD }}@localhost:5432/ledger?sslmode=disable
+          TEST_MIGRATOR_DATABASE_URL: postgres://ledger_migrator:${{ env.LEDGER_MIGRATOR_PASSWORD }}@localhost:5432/ledger?sslmode=disable
+          TEST_SUPERUSER_DATABASE_URL: postgres://postgres:ci-throwaway-superuser@localhost:5432/ledger?sslmode=disable
+        run: go test -count=1 -run TestMigrationRoundTrip ./internal/store/dbtest/
