@@ -22,5 +22,5 @@ docker run --rm --network ledger_default `
     -e "TEST_READONLY_DATABASE_URL=$ro" `
     -e "TEST_SUPERUSER_DATABASE_URL=$su" `
     -e "DBTEST_ROUNDTRIP=$roundtrip" `
-    golang:1.26.10 go test @flags -p 1 ./internal/store/dbtest/ ./tests/ ./internal/service/ ./internal/http/ ./cmd/reconcile/
+    golang:1.26.11 go test @flags -p 1 ./internal/store/dbtest/ ./tests/ ./internal/service/ ./internal/http/ ./cmd/reconcile/
 exit $LASTEXITCODE

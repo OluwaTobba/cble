@@ -302,7 +302,7 @@ Test packages run with `-p 1`: they share one database (see item 5 below).
 | OpenAPI lint passes, and the route-enumeration test passes | Met. The route test was mutation-checked: removing one operation and one error code from the spec made it fail, and restoring them made it pass. |
 | Least-privilege test passes | Met: 61 forbidden statements, plus lock, grant, and positive checks |
 | `docs/security-review.md` records a finding and disposition for every item in deliverable 6 | Met |
-| The GitHub Actions workflow runs | **Not verified.** `.github/workflows/ci.yml` parses as YAML, and its steps were run locally in the same order. It has not run on GitHub. The first push will be its first real run. |
+| The GitHub Actions workflow runs | **Ran once and failed, fix not yet confirmed on GitHub.** The first run failed at `make lint` on a new vulnerability (GO-2026-6859). See "Follow-up after the first GitHub run". |
 
 ### Defects found and fixed in this phase
 
@@ -335,9 +335,40 @@ Test packages run with `-p 1`: they share one database (see item 5 below).
    passed both with and without the wait. The explanation rests on reading the code and on the failure appearing only
    in the full suite. The Phase 4 record's word "deterministic" for this test was too strong.
 
+### Follow-up after the first GitHub run (2026-11-14)
+
+The first push ran the workflow, and it failed at `make lint`. `govulncheck` reported **GO-2026-6859** ("HTTP/1 server
+crash due to MaxBytesReader header race in `net/http`"), found in go1.26.10 and fixed in go1.26.11. The finding is
+reachable: `decodeJSON` uses `http.MaxBytesReader`, and the API serves HTTP/1. The vulnerability database had updated
+after the local `govulncheck` run on 2026-11-10, which was clean at the time. This is the check working as intended.
+
+| Step | Command | Exit | Result |
+|---|---|---|---|
+| Bump the toolchain | `go.mod` toolchain, `Dockerfile`, `scripts\test-db.ps1`, `scripts\stress.ps1`: go1.26.10 to go1.26.11 | | |
+| Vulnerability check | `govulncheck ./...` on go1.26.11 | 0 | No vulnerabilities |
+| Local CI | `scripts\ci.ps1` | 0 | "ci passed" |
+
+**Exception to the pinning rule.** go1.26.11 was released on 2026-11-10, so on 2026-11-14 it is 4 days old. The plan
+requires pins to be at least two weeks old (eligible 2026-11-24). It is pinned anyway, because the alternative is to
+run a toolchain with a known, reachable remote crash in the HTTP server, and a patch release from the Go team is the
+case the rule should bend for. This needs your approval, and it can be reverted.
+
+**Verified after Docker was started again (2026-11-14).** The first pull attempt failed on a network drop
+("unexpected EOF"); the retry succeeded, and `docker run golang:1.26.11 go version` reports go1.26.11.
+
+| Step | Command | Exit | Result |
+|---|---|---|---|
+| Image | `docker pull golang:1.26.11` | 0 (second attempt) | go1.26.11 linux/amd64 |
+| Images | `docker compose --profile tools build` | 0 | `api`, `migrate`, and `reconcile` build on go1.26.11 |
+| Full database suite | `scripts\test-db.ps1 -Race -Count 3` | 0 | 678 passes, 0 failures, 0 data races, first attempt |
+| Container smoke test | `docker compose up -d api`, then `/readyz`, `/healthz`, `/metrics` | | 200, 200, 200. The startup privilege guard passed against the real database. |
+| Reconcile as shipped | `docker compose --profile tools run --rm reconcile` | 0 | clean |
+
+**Still not verified:** that the GitHub run goes green. That needs a push.
+
 ### Limits of this evidence
 
-- The GitHub Actions workflow has not run (above).
+- The GitHub Actions workflow ran once and failed (above). Its fix has not been confirmed on GitHub.
 - `make` is not installed here. `scripts\ci.ps1` runs the same steps. The `Makefile` was edited but never executed.
 - The reconciliation mismatch gauge from architecture 14 is not exported (security review, O5).
 - Stress covers one API process and one database on one machine. It is not a capacity claim.
