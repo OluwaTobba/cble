@@ -108,17 +108,18 @@ none of the test's own account, transaction, or customer IDs appear anywhere in 
 
 | # | Finding | Disposition |
 |---|---|---|
-| O1 | **Toolchain vulnerability GO-2026-6809** (`crypto/x509`, reachable through `http.Server`) was an accepted, time-boxed exception until 2026-11-02. | **Fixed.** Toolchain is `go1.26.11`; `govulncheck ./...` reports no vulnerabilities (exit 0). The first GitHub run then found **GO-2026-6859** (HTTP/1 server crash through `MaxBytesReader`, reachable from `decodeJSON`) in go1.26.10, fixed in go1.26.11. go1.26.11 is 4 days old, which breaks the two-week pinning rule. It is pinned as an exception, pending your approval. |
+| O1 | **Toolchain vulnerability GO-2026-6809** (`crypto/x509`, reachable through `http.Server`) was an accepted, time-boxed exception until 2026-11-02. | **Fixed.** Toolchain is `go1.26.11`; `govulncheck ./...` reports no vulnerabilities (exit 0). The first GitHub run then found **GO-2026-6859** (HTTP/1 server crash through `MaxBytesReader`, reachable from `decodeJSON`) in go1.26.10, fixed in go1.26.11. go1.26.11 was pinned 4 days after release, as an exception to the two-week rule. It has since passed two weeks. |
 | O2 | `GRANT` and `REVOKE` by `ledger_app` do not fail. PostgreSQL answers a role without grant option with a warning and changes nothing. | Accepted. **Tested** that no privilege changed: `TestLeastPrivilegeGrantAndRevokeChangeNothing`. |
-| O3 | **GitHub Actions** are pinned by commit SHA, with the tag in a comment. The workflow has `permissions: contents: read`. It has run on GitHub once. It failed at the lint step on GO-2026-6859 (see O1), which is the vulnerability check doing its job. The fix has not yet been confirmed on GitHub. | Accepted until a green run is confirmed. |
+| O3 | **GitHub Actions** are pinned by commit SHA, with the tag in a comment. The workflow has `permissions: contents: read`. The first run failed at lint on GO-2026-6859 (see O1); the fixed run was reported green. A container smoke job and a weekly schedule were added afterwards and have not yet run on GitHub. | Accepted until they run. |
 | O4 | **TLS.** The API serves plain HTTP. Compose DSNs use `sslmode=disable` on the private network. Production configuration refuses `sslmode=disable`. | Accepted. Terminate TLS in front of the API. |
 | O5 | **Reconciliation mismatch gauge** (architecture 14) is not exported. `cmd/reconcile` is a one-shot command with no process to hold a gauge. | Open. Options: a textfile collector, or a scheduled job that pushes the count. |
 | O6 | **Container hardening.** `api` and `reconcile` run as UID 65532 on `scratch` with a read-only root filesystem and `no-new-privileges`. The `migrate` service does not set `read_only`. | Open (low). |
 | O7 | **Dependencies.** `govulncheck` and `staticcheck` pass. Module versions are pinned in `go.mod`. New in this phase: `gopkg.in/yaml.v3 v3.0.1`, test-only. | No issue |
 | O8 | **Transaction reference collisions** (an availability and integrity defect, not a confidentiality one). References were 8 random hex characters; a collision returned `500` to an innocent request near 100,000 transactions. | **Fixed** by migration 0010 (sequence-backed). A 5 minute stress run made 89,318 transactions with 89,318 distinct references. Side effect: references now reveal ordering and volume. Nothing authorizes by reference; lookups use UUIDs with ownership checks. |
+| O9 | **Published ports listened on all interfaces.** `compose.yaml` exposed the API, which trusts `X-Customer-ID`, and PostgreSQL to the local network. | **Fixed.** Both bind to `127.0.0.1`. Checked with `docker compose config`. |
 
 ## 9. Summary
 
-- **Fixed in Phase 6:** the lost-connection mapping (section 3), the request timeout (section 3), the toolchain vulnerability (O1), and reference collisions (O8).
+- **Fixed in Phase 6:** the lost-connection mapping (section 3), the request timeout (section 3), the toolchain vulnerability (O1), reference collisions (O8), and the port bindings (O9).
 - **Accepted with a reason:** the `SET ROLE` concatenation, the CI throwaway superuser password, A1 to A8, O2, O3, and O4.
 - **Open follow-ups:** a separate metrics listener (A7), rate limiting (A6), the reconciliation gauge (O5), `read_only` on the migrate container (O6), and a hash-chained journal (section 5).

@@ -9,11 +9,11 @@ REDOCLY_VERSION := 2.71.1
 STRESS_DURATION ?= 60s
 
 .DEFAULT_GOAL := help
-.PHONY: help build test test-race vet fmt fmt-check lint sqlc sqlc-check openapi-lint stress reconcile \
+.PHONY: help build test test-race vet fmt fmt-check lint sqlc sqlc-check openapi-lint stress reconcile smoke \
         migrate-up migrate-down migrate-status up down clean ci
 
 help:
-	@echo "targets: build test test-race vet fmt fmt-check lint sqlc sqlc-check openapi-lint stress reconcile migrate-up migrate-down migrate-status up down clean ci"
+	@echo "targets: build test test-race vet fmt fmt-check lint sqlc sqlc-check openapi-lint stress reconcile smoke migrate-up migrate-down migrate-status up down clean ci"
 
 build:
 	$(GO) build -o $(BIN)/api ./cmd/api
@@ -55,6 +55,11 @@ openapi-lint:
 # scripts/stress.ps1 sets them for the Compose network.
 stress:
 	STRESS_DURATION=$(STRESS_DURATION) $(GO) test -race -count=1 -v -run Stress -timeout 30m ./tests/
+
+# Builds every image and runs the stack from an empty volume in a throwaway Compose project. Needs Docker.
+# CI runs it as its own job. On Windows, run it from Git Bash: sh scripts/smoke.sh
+smoke:
+	sh scripts/smoke.sh
 
 # Read-only consistency report. Exit 0 clean, 2 discrepancies, 1 error. Needs DATABASE_READONLY_URL.
 reconcile:

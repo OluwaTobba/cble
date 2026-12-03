@@ -364,7 +364,31 @@ case the rule should bend for. This needs your approval, and it can be reverted.
 | Container smoke test | `docker compose up -d api`, then `/readyz`, `/healthz`, `/metrics` | | 200, 200, 200. The startup privilege guard passed against the real database. |
 | Reconcile as shipped | `docker compose --profile tools run --rm reconcile` | 0 | clean |
 
-**Still not verified:** that the GitHub run goes green. That needs a push.
+**GitHub:** the fix was pushed as `5ac072a`, and the user reported the run green.
+
+### Container smoke test in CI (2026-12-03)
+
+The CI workflow ran the Go checks but never built the images or started the stack, so a broken `Dockerfile` or
+`compose.yaml` would still have been green. `scripts/smoke.sh` (`make smoke`) now does both, from an empty volume, in
+its own Compose project with Docker-assigned ports and random passwords. CI runs it as a second job, and the workflow
+also runs weekly, because the vulnerability database changes when the code does not.
+
+| Check | Command | Exit | Result |
+|---|---|---|---|
+| Smoke test | `sh scripts/smoke.sh` | 0 | images build; empty volume bootstraps; migrations apply from the image; API passes its privilege guard; customer, account, deposit, replayed deposit, balance 5000; reconcile clean |
+| Broken configuration | same, with `APP_AUTH_MODE` set to an invalid value | 1 | fails after the readiness wait and prints the API's startup error |
+| Development project guard | `SMOKE_PROJECT=ledger sh scripts/smoke.sh` | 1 | refuses, because the script deletes its project's volume |
+| Init script as on Linux | `postgres:17.5` with `init-roles.sh` mounted at mode 644 | | the entrypoint sources it; roles bootstrap and initialization completes |
+| Vulnerability scan | `govulncheck ./...` | 0 | none found on 2026-12-03 |
+
+The first local run failed because a fixed port was already in use by another project. The script now asks Docker for
+free ports.
+
+**Also fixed:** `compose.yaml` published PostgreSQL and the API on all interfaces. Both now bind to `127.0.0.1`.
+
+**Pinning exception closed:** go1.26.11 (released 2026-11-10) is now older than two weeks.
+
+**Not verified:** the new CI job and the schedule have not run on GitHub.
 
 ### Limits of this evidence
 

@@ -13,7 +13,8 @@ services:
       LEDGER_APP_PASSWORD: ${LEDGER_APP_PASSWORD:?set LEDGER_APP_PASSWORD in .env}
       LEDGER_READONLY_PASSWORD: ${LEDGER_READONLY_PASSWORD:?set LEDGER_READONLY_PASSWORD in .env}
     ports:
-      - "${POSTGRES_HOST_PORT:-5433}:5432"
+      # Loopback only: these credentials and the development identity must not be reachable from the network.
+      - "127.0.0.1:${POSTGRES_HOST_PORT:-5433}:5432"
     volumes:
       - ledger-pgdata:/var/lib/postgresql/data
       - ./deploy/postgres/init-roles.sh:/docker-entrypoint-initdb.d/10-init-roles.sh:ro
@@ -52,7 +53,8 @@ services:
       LOG_LEVEL: info
       DATABASE_URL: postgres://ledger_app:${LEDGER_APP_PASSWORD}@postgres:5432/ledger?sslmode=disable
     ports:
-      - "${API_HOST_PORT:-8080}:8080"
+      # Loopback only: X-Customer-ID is not authentication.
+      - "127.0.0.1:${API_HOST_PORT:-8080}:8080"
     depends_on:
       postgres:
         condition: service_healthy
