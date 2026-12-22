@@ -1,7 +1,7 @@
 # Multi-stage build. The runtime images contain only the static binary, run as a non-root numeric
 # user, and have no shell. Base: scratch. The distroless base named in the plan could not be pulled
 # from this environment (gcr.io unreachable). Deviation recorded in docs/verification.md.
-FROM golang:1.26.11 AS build
+FROM golang:1.26.12 AS build
 WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download

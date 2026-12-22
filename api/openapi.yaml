@@ -564,7 +564,7 @@ components:
           schema: {$ref: "#/components/schemas/Error"}
     Unavailable:
       description: |
-        `UNAVAILABLE` (timeout or lost database connection) or `CONTENTION` (retries exhausted). The client cannot tell
+        `UNAVAILABLE` (a timeout, a lock wait that timed out, or a lost database connection) or `CONTENTION` (deadlock retries exhausted). The client cannot tell
         whether the request committed. Retry with the same `Idempotency-Key`; nothing is posted twice.
       headers:
         X-Request-ID: {$ref: "#/components/headers/XRequestId"}

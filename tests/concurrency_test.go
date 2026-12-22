@@ -10,6 +10,8 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+
+	"core-banking-ledger-engine/internal/service"
 )
 
 // fund credits an account through the service (no HTTP) and requires success.
@@ -30,29 +32,50 @@ func TestConcurrentWithdrawalsNoOverdraft(t *testing.T) {
 	fund(t, e, c, a, 500)
 
 	var completed, rejected, failed atomic.Int64
+	var mu sync.Mutex
+	var reasons []string
+	var retries atomic.Int64
 	var wg sync.WaitGroup
 	for i := 0; i < 100; i++ {
 		wg.Add(1)
 		go func(i int) {
 			defer wg.Done()
 			key := fmt.Sprintf("cw-%d-%s", i, uuid.NewString())
-			out, _, err := e.svc.Withdraw(context.Background(), c, a, key, "NGN", 10, "", "req-cw")
+			// A client treats 503 UNAVAILABLE as "outcome unknown, retry with the same key" (architecture 7). With 100
+			// requests queued on one row, a slow machine can push a request past lock_timeout or statement_timeout.
+			// The retry is safe because the key makes the request idempotent, and the assertions below still require
+			// exactly 50 successes and no overdraft, so a retry that double-posted would fail the test.
+			var out service.Outcome
+			n, err := retryUnavailable(2*time.Minute, func() (callErr error) {
+				out, _, callErr = e.svc.Withdraw(context.Background(), c, a, key, "NGN", 10, "", "req-cw")
+				return callErr
+			})
+			retries.Add(int64(n))
 			switch {
 			case err != nil:
 				failed.Add(1)
+				mu.Lock()
+				reasons = append(reasons, err.Error())
+				mu.Unlock()
 			case out.Status == "COMPLETED":
 				completed.Add(1)
 			case out.Status == "REJECTED" && out.ErrorCode == "LG012":
 				rejected.Add(1)
 			default:
 				failed.Add(1)
+				mu.Lock()
+				reasons = append(reasons, fmt.Sprintf("outcome %+v", out))
+				mu.Unlock()
 			}
 		}(i)
 	}
 	wg.Wait()
+	if n := retries.Load(); n > 0 {
+		t.Logf("%d request(s) were retried after a 503 UNAVAILABLE (slow machine or database)", n)
+	}
 
 	if failed.Load() != 0 {
-		t.Fatalf("unexpected failures: %d", failed.Load())
+		t.Fatalf("unexpected failures: %d: %v", failed.Load(), reasons)
 	}
 	if completed.Load() != 50 || rejected.Load() != 50 {
 		t.Fatalf("completed=%d rejected=%d, want 50 and 50", completed.Load(), rejected.Load())
@@ -98,7 +121,7 @@ func TestConcurrentTransfersConserveMoney(t *testing.T) {
 		t.Fatalf("setup total = %d", got)
 	}
 
-	var failed atomic.Int64
+	var failed, retries atomic.Int64
 	var wg sync.WaitGroup
 	for i := 0; i < 200; i++ {
 		wg.Add(1)
@@ -114,13 +137,20 @@ func TestConcurrentTransfersConserveMoney(t *testing.T) {
 				}
 			}
 			key := fmt.Sprintf("ct-%d-%s", i, uuid.NewString())
-			_, _, err := e.svc.Transfer(context.Background(), c, src, dst, key, "NGN", int64(1+r.IntN(300)), "", "req-ct")
+			n, err := retryUnavailable(2*time.Minute, func() error {
+				_, _, callErr := e.svc.Transfer(context.Background(), c, src, dst, key, "NGN", int64(1+r.IntN(300)), "", "req-ct")
+				return callErr
+			})
+			retries.Add(int64(n))
 			if err != nil {
 				failed.Add(1)
 			}
 		}(i)
 	}
 	wg.Wait()
+	if n := retries.Load(); n > 0 {
+		t.Logf("%d request(s) were retried after a 503 UNAVAILABLE (slow machine or database)", n)
+	}
 	if failed.Load() != 0 {
 		t.Fatalf("transfers returned errors (not rejections): %d", failed.Load())
 	}
@@ -347,7 +377,7 @@ func TestOpposingTransfersNoDeadlockToClient(t *testing.T) {
 	fund(t, e, c, a, 100000)
 	fund(t, e, c, b, 100000)
 
-	var failed atomic.Int64
+	var failed, retries atomic.Int64
 	var wg sync.WaitGroup
 	run := func(from, to uuid.UUID, tag string) {
 		defer wg.Done()
@@ -355,7 +385,12 @@ func TestOpposingTransfersNoDeadlockToClient(t *testing.T) {
 			key := fmt.Sprintf("op-%s-%d-%s", tag, i, uuid.NewString())
 			// Rejections are outcomes, not errors. An error here means something other than a business rule
 			// reached the client, so it counts as a failure.
-			if _, _, err := e.svc.Transfer(context.Background(), c, from, to, key, "NGN", 1, "", "req-op"); err != nil {
+			n, err := retryUnavailable(2*time.Minute, func() error {
+				_, _, callErr := e.svc.Transfer(context.Background(), c, from, to, key, "NGN", 1, "", "req-op")
+				return callErr
+			})
+			retries.Add(int64(n))
+			if err != nil {
 				failed.Add(1)
 			}
 		}
@@ -364,6 +399,9 @@ func TestOpposingTransfersNoDeadlockToClient(t *testing.T) {
 	go run(a, b, "ab")
 	go run(b, a, "ba")
 	wg.Wait()
+	if n := retries.Load(); n > 0 {
+		t.Logf("%d request(s) were retried after a 503 UNAVAILABLE (slow machine or database)", n)
+	}
 	if failed.Load() != 0 {
 		t.Fatalf("%d transfers returned errors to the client", failed.Load())
 	}

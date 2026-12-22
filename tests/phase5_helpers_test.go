@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -19,6 +20,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"core-banking-ledger-engine/internal/reconcile"
+	"core-banking-ledger-engine/internal/service"
 	"core-banking-ledger-engine/internal/store"
 )
 
@@ -406,5 +408,23 @@ func waitForNoLockWaiters(t *testing.T, q queryRower) {
 			t.Fatalf("%d session(s) still waiting for a lock after 8s", waiting)
 		}
 		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+// retryUnavailable runs f until it succeeds, fails with something other than 503 UNAVAILABLE, or d has passed. It
+// models a client that retries a timed-out request with the same Idempotency-Key, which the design makes safe
+// (architecture 7). It deliberately does not retry CONTENTION, which means deadlock retries were exhausted: a test that
+// asserts no deadlock reaches the client must still see that. It returns the number of retries and the last error.
+func retryUnavailable(d time.Duration, f func() error) (int, error) {
+	deadline := time.Now().Add(d)
+	retries := 0
+	for {
+		err := f()
+		var se *service.Error
+		if err == nil || !errors.As(err, &se) || se.Code != "UNAVAILABLE" || time.Now().After(deadline) {
+			return retries, err
+		}
+		retries++
+		time.Sleep(50 * time.Millisecond)
 	}
 }

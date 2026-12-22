@@ -15,5 +15,5 @@ docker run --rm --network ledger_default `
     -e "TEST_MIGRATOR_DATABASE_URL=$mig" `
     -e "TEST_READONLY_DATABASE_URL=$ro" `
     -e "STRESS_DURATION=$Duration" `
-    golang:1.26.11 go test -race -count=1 -v -run Stress -timeout 30m ./tests/
+    golang:1.26.12 go test -race -count=1 -v -run Stress -timeout 30m ./tests/
 exit $LASTEXITCODE

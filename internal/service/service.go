@@ -579,15 +579,20 @@ func mapFunctionError(op string, err error) error {
 	return internal(op, err)
 }
 
-// unavailable reports failures where the database did not answer: a timeout, a cancelled statement, an
-// administrator shutdown, a connection error, or a connection that closed mid-call. The client cannot tell whether a
-// money request committed, so the answer is 503 and a retry with the same key (architecture 7).
+// unavailable reports failures where the database did not answer in time or at all: a timeout, a cancelled statement,
+// a lock wait that timed out, an administrator shutdown, a connection error, or a connection that closed mid-call. The
+// client cannot tell whether a money request committed, so the answer is 503 and a retry with the same key
+// (architecture 7).
+//
+// 55P03 (lock_timeout) belongs here, not in 500. Many requests queued on one hot account row is ordinary contention,
+// and the statement was aborted, so nothing was stored. It is a different code from CONTENTION, which means deadlock
+// retries were exhausted. Keeping them apart lets a test assert that no deadlock reaches a client.
 func unavailable(err error) bool {
 	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
 		return true
 	}
 	code := pgCode(err)
-	if code == "57014" || strings.HasPrefix(code, "57P") || strings.HasPrefix(code, "08") {
+	if code == "57014" || code == "55P03" || strings.HasPrefix(code, "57P") || strings.HasPrefix(code, "08") {
 		return true
 	}
 	var netErr net.Error

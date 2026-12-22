@@ -388,11 +388,60 @@ free ports.
 
 **Pinning exception closed:** go1.26.11 (released 2026-11-10) is now older than two weeks.
 
-**Not verified:** the new CI job and the schedule have not run on GitHub.
+**Not verified at the time:** the new CI job and the schedule had not run on GitHub. (They have since: see the next section.)
+
+### Second CI failure on `main` (2026-12-21)
+
+The `ci` job failed at `make lint`. `govulncheck` reported **GO-2026-7052** (excessive CPU in `net/http`; the trace
+goes through `http.statusRecorder.WriteHeader` to the HTTP/2 writer), found in go1.26.11 and fixed in **go1.26.12**.
+Every earlier step passed, and the reconcile and round-trip steps were skipped only because the job stopped. As on
+2026-11-14, no code had changed: the vulnerability database had. The log came from a downloaded archive, and the
+failing step was read directly from it.
+
+go1.26.12 was released on 2026-12-08, so it was 13 days old on 2026-12-21 and reached two weeks on 2026-12-22. It was
+pinned one day early, as a second exception to the pinning rule. The exception ends on that date.
+
+| Step | Command | Exit | Result |
+|---|---|---|---|
+| Bump the toolchain | `go.mod`, `Dockerfile`, `scripts\test-db.ps1`, `scripts\stress.ps1`: go1.26.11 to go1.26.12 | | |
+| Vulnerability scan | `govulncheck ./...` on go1.26.12 | 0 | No vulnerabilities |
+| Local CI | `scripts\ci.ps1` | 0 | "ci passed" |
+| Image | `docker pull golang:1.26.12` | 0 | exists; the registry manifest was also checked first |
+| Container smoke test | `sh scripts/smoke.sh` | 0 | passed on go1.26.12 |
+| Full database suite, race, three runs | `scripts\test-db.ps1 -Race -Count 3` | 0 | **681 passes, 0 failures, 0 data races** |
+
+#### A real service defect found while verifying
+
+The first full runs on go1.26.12 failed, and the failures turned out to be two different things.
+
+1. **The database was not running.** Docker Desktop had been restarted, and PostgreSQL could not publish host port
+   5433, because a Windows PostgreSQL service (`postgresql-x64-17/18`, pid 7500) was listening on `0.0.0.0:5433`.
+   Every database test then failed in about 4 seconds on connection. The tests reach PostgreSQL over the Compose network,
+   so the host port does not matter to them. The stack was started with `POSTGRES_HOST_PORT=5434` as a shell variable for
+   that run. **No file was changed, and `.env` still says 5433.** Anyone who sees `ports are not available` on 5433 has
+   the same clash.
+2. **A lock timeout returned `500 INTERNAL`.** With the host starved (CPU 100%, about 0.8 GB of 11.8 GB RAM free),
+   100 goroutines queued on one account row, waits passed `lock_timeout` (3 s), and PostgreSQL answered `55P03`. The
+   service did not recognise that code, so 97 of 100 requests returned `500`. The PostgreSQL log showed 179 lock-timeout
+   cancellations. This is ordinary contention, and the statement was aborted, so nothing was stored. It should be a
+   `503` that tells the client to retry.
+   **Fix:** `55P03` now maps to `503 UNAVAILABLE`, with timeouts and cancelled statements. `CONTENTION` stays reserved
+   for exhausted deadlock retries, so a test can still assert that no deadlock reaches a client.
+   **Regression test:** `TestLockTimeoutIsUnavailableNotInternal` holds a row lock past `lock_timeout`. **With the
+   mapping removed it fails with `500 INTERNAL` after 3.7 s; with it, it passes.**
+3. **Three concurrency tests treated any single transient `503` as a failure.** They now retry `503 UNAVAILABLE` with
+   the same key, as a real client does (`retryUnavailable`). They still assert exactly 50 successes, no overdraft,
+   conservation, and no leaked deadlock (a `CONTENTION` fails them). In the final run no retries were needed.
+
+**Limits.** The first failing run, on a slow host, hit `statement_timeout` (two cancellations, two failures). I could not
+reproduce it afterwards: six repeats of that test passed, and I have no run in which the retry path was needed. The
+retry change rests on the PostgreSQL log and on reading the code. The host was still at 100% CPU during the final
+passing run, so this is evidence of robustness on a slow machine, not of speed.
 
 ### Limits of this evidence
 
-- The GitHub Actions workflow ran once and failed (above). Its fix has not been confirmed on GitHub.
+- The GitHub Actions workflow has failed twice, both times on a new vulnerability report with no code change. The
+  second fix (go1.26.12 and the lock-timeout mapping) has not yet been confirmed green on GitHub.
 - `make` is not installed here. `scripts\ci.ps1` runs the same steps. The `Makefile` was edited but never executed.
 - The reconciliation mismatch gauge from architecture 14 is not exported (security review, O5).
 - Stress covers one API process and one database on one machine. It is not a capacity claim.

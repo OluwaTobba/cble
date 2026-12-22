@@ -212,3 +212,55 @@ func TestBackendTerminatedMidCallStoresNothing(t *testing.T) {
 		t.Fatalf("balance after retry = %d, want 900", got)
 	}
 }
+
+// TestLockTimeoutIsUnavailableNotInternal: a request that waits on a locked account longer than lock_timeout (3s) is
+// answered 503 UNAVAILABLE, not 500 INTERNAL. The statement is aborted, so nothing is stored, and the same key then
+// posts once. A full-suite run on a starved machine returned 500 for 97 of 100 queued withdrawals before this was
+// mapped: 55P03 is ordinary contention, not a server fault.
+func TestLockTimeoutIsUnavailableNotInternal(t *testing.T) {
+	e := newEnv(t)
+	c := e.newCustomer()
+	a := e.newAccount(c)
+	e.deposit(c, a, "lt-dep", 1000)
+
+	owner := ownerConn(t)
+	ctx := context.Background()
+	if _, err := owner.Exec(ctx, "BEGIN"); err != nil {
+		t.Fatalf("begin: %v", err)
+	}
+	t.Cleanup(func() { _, _ = owner.Exec(context.Background(), "ROLLBACK") })
+	if _, err := owner.Exec(ctx, "SELECT 1 FROM ledger.accounts WHERE id = $1 FOR UPDATE", a); err != nil {
+		t.Fatalf("lock: %v", err)
+	}
+
+	key := "lt-wd-" + uuid.NewString()
+	start := time.Now()
+	res := e.call(http.MethodPost, moneyPath(a, "withdrawals"), &c, key,
+		map[string]any{"amount_minor": 100, "currency": "NGN"})
+	waited := time.Since(start)
+	if _, err := owner.Exec(ctx, "ROLLBACK"); err != nil {
+		t.Fatalf("release lock: %v", err)
+	}
+
+	if res.Status != http.StatusServiceUnavailable || errCodeOf(t, res) != "UNAVAILABLE" {
+		t.Fatalf("lock timeout = %d %s, want 503 UNAVAILABLE", res.Status, res.Body)
+	}
+	if waited < 2500*time.Millisecond {
+		t.Fatalf("answered after %v: the request did not wait for lock_timeout, so this is not the case under test", waited)
+	}
+	if n := e.count(`SELECT count(*) FROM ledger.idempotency_keys WHERE idempotency_key = $1`, key); n != 0 {
+		t.Fatalf("idempotency rows after a lock timeout = %d, want 0", n)
+	}
+	if got := e.balance(a); got != 1000 {
+		t.Fatalf("balance = %d, want 1000", got)
+	}
+
+	retry := e.call(http.MethodPost, moneyPath(a, "withdrawals"), &c, key,
+		map[string]any{"amount_minor": 100, "currency": "NGN"})
+	if retry.Status != http.StatusCreated {
+		t.Fatalf("retry = %d %s, want 201", retry.Status, retry.Body)
+	}
+	if got := e.balance(a); got != 900 {
+		t.Fatalf("balance after retry = %d, want 900", got)
+	}
+}
