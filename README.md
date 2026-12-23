@@ -508,4 +508,6 @@ and their fixes, are recorded in [`docs/verification.md`](docs/verification.md).
 | [`docs/examples.http`](docs/examples.http) | Example requests. |
 | [`api/openapi.yaml`](api/openapi.yaml) | The API contract. |
 
-There is no `LICENSE` file yet; until one is added, all rights are reserved by default.
+## License
+
+[MIT](LICENSE).

@@ -441,8 +441,7 @@ passing run, so this is evidence of robustness on a slow machine, not of speed.
 ### Limits of this evidence
 
 - The GitHub Actions workflow failed twice, both times on a new vulnerability report with no code change. Both fixes
-  were confirmed green on GitHub by the project owner (I cannot read run results: the repository is private and there is
-  no `gh` CLI here).
+  were confirmed green on GitHub.
 - `make` is not installed here. `scripts\ci.ps1` runs the same steps. The `Makefile` was edited but never executed.
 - The reconciliation mismatch gauge from architecture 14 is not exported (security review, O5).
 - Stress covers one API process and one database on one machine. It is not a capacity claim.
@@ -513,9 +512,28 @@ data races) is the one recorded above for go1.26.12.
 
 ### Not verified in Phase 7
 
-- Whether GitHub Actions is green on the Phase 7 changes (not pushed).
 - The README on macOS or Linux. The commands were run on Windows, with `sh` from Git Bash and Docker Desktop.
-- `make` targets (not installed here; their PowerShell equivalents ran).
+- `make` targets on this machine (`make` is not installed; their PowerShell equivalents ran). CI runs `make ci`.
+
+### GitHub run and follow-up (2026-12-23)
+
+Phase 7 was pushed as `63a4fd6`. Run
+[51351594833](https://github.com/OluwaTobba/cble/actions/runs/51351594833), read with `gh run view`: **both jobs
+succeeded**. `ci` ran `make ci` as one command on Linux with the database tests enabled, then reconciliation and the
+migration round trip. `smoke` ran the stack from an empty volume with the new healthcheck. This meets the plan's
+`make ci` criterion, which no single local run of `scripts\ci.ps1` had met.
+
+That run warned that three actions target the deprecated Node.js 20. They now point to releases that declare `node24`
+in `action.yml`. The commit SHAs and dates were read from the action repositories with git, and all are over two weeks old:
+
+| Action | From | To | Released |
+|---|---|---|---|
+| `actions/checkout` | v4.2.2 | v7.0.1 | 2026-07-17 |
+| `actions/setup-go` | v5.5.0 | v7.1.0 | 2026-11-16 |
+| `actions/setup-node` | v4.4.0 | v7.2.0 | 2026-12-01 |
+
+setup-go now sets `GOTOOLCHAIN=local`. Its source reads the version from the `toolchain` line of `go.mod` first, so it
+should install go1.26.12. **The new pins have not run on GitHub yet.** An MIT `LICENSE` was added at the same time.
 
 ## Git
 
