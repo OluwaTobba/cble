@@ -440,15 +440,84 @@ passing run, so this is evidence of robustness on a slow machine, not of speed.
 
 ### Limits of this evidence
 
-- The GitHub Actions workflow has failed twice, both times on a new vulnerability report with no code change. The
-  second fix (go1.26.12 and the lock-timeout mapping) has not yet been confirmed green on GitHub.
+- The GitHub Actions workflow failed twice, both times on a new vulnerability report with no code change. Both fixes
+  were confirmed green on GitHub by the project owner (I cannot read run results: the repository is private and there is
+  no `gh` CLI here).
 - `make` is not installed here. `scripts\ci.ps1` runs the same steps. The `Makefile` was edited but never executed.
 - The reconciliation mismatch gauge from architecture 14 is not exported (security review, O5).
 - Stress covers one API process and one database on one machine. It is not a capacity claim.
 - The 5 minute stress run happened before the final change to `TestTransientFailureStoresNothing`, which changed only
   that test. The full suite was rerun after it.
 
+## Phase 7 (2026-12-22)
+
+### Deliverables
+
+`README.md` (the 15 sections from the brief, architecture diagram, decisions linking architecture 16, limitations from
+architecture 17.2, the command contract in Makefile and PowerShell forms) and `docs/examples.http` (placeholders only).
+
+### Clean-clone verification
+
+Method: `git clone` of the local repository into an empty directory, with the new `README.md`, `docs/examples.http` and
+the `compose.yaml` fix copied over (they were not committed yet). Then the README's steps, in order. Two deviations,
+both because this machine already runs a development stack: the Compose project name was `ledger-clean`
+(`COMPOSE_PROJECT_NAME`, so the `ledger` project and its volume were never touched) and the host ports in the clone's
+`.env` were 5440 and 8090 (the README says to change them if taken).
+
+| Step | Result |
+|---|---|
+| `.env` created with the README's PowerShell snippet | 4 passwords generated, 24 letters and digits each |
+| `docker compose up -d --build`, **first attempt** | **Failed**: `migrate` exited 1, "connection refused" (defect 1 below) |
+| `docker compose up -d --build`, after the fix | Exit 0. `migrate` exited 0, `postgres` healthy, `api` up |
+| `GET /readyz` | `200 {"status":"ready"}` |
+| README curl examples 1 to 8, run with `sh` against the clone | Customer and two accounts created. Deposit `201`. Repeat deposit `201` with `Idempotent-Replayed: true`. Balance 500000. Overdraft `422 INSUFFICIENT_FUNDS`. Transfer posted (status code not captured). Reversal of the earlier deposit `422 INSUFFICIENT_FUNDS` (the balance had fallen below the amount to take back, as architecture 11.2 says). History and statement returned (closing balance 300000). `/metrics` `200` |
+| `docker compose --profile tools run --rm reconcile` | Exit 0 |
+| Two more cold boots (`down -v`, then `up -d`) | Both: `up` exit 0, `migrate` exited 0, `readyz` 200 |
+
+The clone and its project were removed afterwards (`down -v`). The example requests in `docs/examples.http` were not
+run through an HTTP client extension; its requests are the same calls as the curl examples, which were run.
+
+### Commands and results (working tree, after the fix)
+
+| Check | Command | Exit | Result |
+|---|---|---|---|
+| Format, vet, lint | `scripts\ci.ps1` steps 1 to 3 | 0 | clean; `govulncheck`: No vulnerabilities found |
+| Race tests, 3 runs | `scripts\ci.ps1` step 4 (`go test -race -count=3 -p 1 ./...`) | 0 | every package `ok` (database tests skip without the `TEST_*` variables) |
+| sqlc reproducibility | `scripts\ci.ps1` step 5 | 0 | "sqlc output is reproducible" |
+| OpenAPI lint | `scripts\openapi-lint.ps1` | 0 | "Your API description is valid" |
+| Container smoke test | `sh scripts/smoke.sh` | 0 | "smoke: passed" with the new healthcheck |
+| Secrets and binaries | `git ls-files` (98 files) matched against `.env`, `*.exe`, `*.pem`, `*.key`, `pgdata`, `*.test`, `bin/`; `git grep` for passwords and private keys | 0 matches | none tracked |
+
+`scripts\ci.ps1` was started three times and **never finished with exit 0 as a single command** in this phase. Every run
+had its output redirected. Two runs stopped at `openapi-lint`, where redirecting `npx`'s stderr in Windows PowerShell
+5.1 appears to raise a terminating error; the step passes when run directly (exit 0, above). One run ended during
+`lint` with no recorded cause; `scripts\lint.ps1` alone then exited 0. The results for steps 1 to 5 come from the log of
+the third run.
+
+The full database suite was **not rerun** for Phase 7: the only code-adjacent change is the healthcheck line in
+`compose.yaml`, which the smoke test and the three cold boots exercise. The last full run (681 passes, 0 failures, 0
+data races) is the one recorded above for go1.26.12.
+
+### Defects found and fixed in this phase
+
+1. **First-boot race.** On an empty volume, the PostgreSQL image starts a temporary server that listens on the Unix
+   socket only, runs the init scripts, stops it, and starts the real server. The healthcheck `pg_isready -U postgres -d
+   ledger` uses the socket, so it reported healthy during that window. `migrate` (`restart: "no"`) then connected over
+   TCP, was refused when the temporary server stopped, and exited 1; `docker compose up` failed. The PostgreSQL log
+   shows the temporary server from 04:45:18 to 04:45:20 and TCP listening at 04:45:22. Neither the Go tests nor the
+   smoke test or CI had caught it, because it depends on timing (the smoke test passed on go1.26.11 and on this tree
+   with the fix). **Fix:** the healthcheck connects over TCP (`pg_isready -h 127.0.0.1 ...`). Evidence it is closed:
+   three cold boots and the smoke test passed afterwards. Three passes are not a proof that a race is gone.
+2. **README errors found by running it.** Business rejections such as `INSUFFICIENT_FUNDS` return `422`, not `409`;
+   the sample error message and the password snippet (which also rewrote a comment line in `.env`) were wrong. Fixed.
+
+### Not verified in Phase 7
+
+- Whether GitHub Actions is green on the Phase 7 changes (not pushed).
+- The README on macOS or Linux. The commands were run on Windows, with `sh` from Git Bash and Docker Desktop.
+- `make` targets (not installed here; their PowerShell equivalents ran).
+
 ## Git
 
 - Phase 2 is `b28429e`, Phase 3 is `9d6a1c4`, Phase 4 is `e3ad665`, and Phase 5 is `9aa38f0`. All four are on `origin/main`.
-- Phase 6 is **not committed**. It needs an explicit instruction.
+- Phase 6 and its follow-up fixes are on `origin/main` (latest `3667db4`, go1.26.12 and the lock-timeout mapping). Phase 7 is the commit that adds this section.

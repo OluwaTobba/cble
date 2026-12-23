@@ -1,0 +1,121 @@
+# Example requests for the ledger API. Placeholders only: no real data or credentials.
+#
+# Works with the VS Code "REST Client" extension and JetBrains HTTP Client. The same calls as curl are in the README.
+# Run the requests in order. Each one names the response field to copy into the variable below it.
+#
+# X-Customer-ID is a development identity, not authentication (README, "Known limitations").
+# Amounts are integer minor units: 500000 kobo = NGN 5,000.00.
+
+@base = http://127.0.0.1:8080
+
+# Replace after the first request (field "id" of the customer response).
+@customer = 00000000-0000-0000-0000-000000000001
+# Replace after creating accounts (field "account_id").
+@account = 00000000-0000-0000-0000-0000000000a1
+@account2 = 00000000-0000-0000-0000-0000000000a2
+# Replace after a deposit or transfer (field "transaction_id").
+@txn = 00000000-0000-0000-0000-0000000000b1
+
+### Liveness and readiness
+GET {{base}}/healthz
+
+###
+GET {{base}}/readyz
+
+### Create a customer. Not idempotent: the same email again returns 409 EMAIL_EXISTS.
+POST {{base}}/api/v1/customers
+Content-Type: application/json
+
+{"full_name": "Ada Example", "email": "ada@example.test"}
+
+### Create two NGN accounts for the customer.
+POST {{base}}/api/v1/accounts
+Content-Type: application/json
+X-Customer-ID: {{customer}}
+
+{"currency": "NGN"}
+
+###
+POST {{base}}/api/v1/accounts
+Content-Type: application/json
+X-Customer-ID: {{customer}}
+
+{"currency": "NGN"}
+
+### Deposit NGN 5,000.00. Send it twice: the second response has the header "Idempotent-Replayed: true" and the same body.
+POST {{base}}/api/v1/accounts/{{account}}/deposits
+Content-Type: application/json
+X-Customer-ID: {{customer}}
+Idempotency-Key: example-deposit-0001
+
+{"amount_minor": 500000, "currency": "NGN", "description": "example deposit"}
+
+### Withdraw NGN 1,000.00.
+POST {{base}}/api/v1/accounts/{{account}}/withdrawals
+Content-Type: application/json
+X-Customer-ID: {{customer}}
+Idempotency-Key: example-withdrawal-0001
+
+{"amount_minor": 100000, "currency": "NGN"}
+
+### Transfer NGN 2,000.00 between the two accounts.
+POST {{base}}/api/v1/transfers
+Content-Type: application/json
+X-Customer-ID: {{customer}}
+Idempotency-Key: example-transfer-0001
+
+{"source_account_id": "{{account}}", "destination_account_id": "{{account2}}", "amount_minor": 200000, "currency": "NGN"}
+
+### Reuse a key with a different amount: 422 IDEMPOTENCY_KEY_REUSED, nothing is posted.
+POST {{base}}/api/v1/accounts/{{account}}/deposits
+Content-Type: application/json
+X-Customer-ID: {{customer}}
+Idempotency-Key: example-deposit-0001
+
+{"amount_minor": 999, "currency": "NGN"}
+
+### Overdraw: 422 INSUFFICIENT_FUNDS. The rejection is stored under its key, so a retry gets the same answer.
+POST {{base}}/api/v1/accounts/{{account}}/withdrawals
+Content-Type: application/json
+X-Customer-ID: {{customer}}
+Idempotency-Key: example-withdrawal-too-large
+
+{"amount_minor": 900000000, "currency": "NGN"}
+
+### Balance and account details.
+GET {{base}}/api/v1/accounts/{{account}}/balance
+X-Customer-ID: {{customer}}
+
+###
+GET {{base}}/api/v1/accounts/{{account}}
+X-Customer-ID: {{customer}}
+
+### Reverse a transaction (a new compensating transaction; the original is never edited).
+POST {{base}}/api/v1/transactions/{{txn}}/reversals
+Content-Type: application/json
+X-Customer-ID: {{customer}}
+Idempotency-Key: example-reversal-0001
+
+{"reason": "example reversal"}
+
+### Transaction detail, including its entries.
+GET {{base}}/api/v1/transactions/{{txn}}
+X-Customer-ID: {{customer}}
+
+### Transaction history, newest first. Pass next_cursor back as cursor for the next page.
+GET {{base}}/api/v1/accounts/{{account}}/transactions?limit=20
+X-Customer-ID: {{customer}}
+
+### Statement for a UTC date range, with opening and closing balances.
+GET {{base}}/api/v1/accounts/{{account}}/statement?from=2026-01-01&to=2026-12-31&limit=50
+X-Customer-ID: {{customer}}
+
+### Freeze an account (ACTIVE, FROZEN, CLOSED). A frozen account accepts no entries.
+PATCH {{base}}/api/v1/accounts/{{account}}/status
+Content-Type: application/json
+X-Customer-ID: {{customer}}
+
+{"status": "FROZEN"}
+
+### Metrics (Prometheus text). Do not expose this route publicly.
+GET {{base}}/metrics
